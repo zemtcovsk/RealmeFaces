@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.util.Log
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -101,7 +100,7 @@ internal object HwtReader {
             ?: icon?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
             ?: artwork
         val layout = parseLayout(payload, parsed.assets.size)
-        Log.i("RealmeHwtLayout", "canvas=${artwork.width}x${artwork.height}; widgets=${layout.widgets}; groups=" +
+        AppDiagnostics.info(context, "RealmeHwtLayout", "canvas=${artwork.width}x${artwork.height}; widgets=${layout.widgets}; groups=" +
             layout.spriteGroups.joinToString(" | ") { "s${it.section}@${it.x},${it.y}/${it.alignment}:${it.assetIds.size}" })
         val xmlTitle = titleFromXml?.let(::extractTitle)
         val filenameTitle = displayName.substringBeforeLast('.', displayName).ifBlank { "HWT face" }

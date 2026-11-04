@@ -18,7 +18,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
-import android.util.Log
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import java.util.ArrayDeque
@@ -61,6 +60,8 @@ internal class VeryFitBleClient(private val context: Context) {
     private var pendingAuth: ByteArray? = null
     private var authenticated = false
     private var watchfaceListReceived = false
+    private var watchfaceListRetryCount = 0
+    private var watchfaceListTimeoutCount = 0
     private var watchSlots = 0
     private var watchFaceCount = 0
     private var watchFreeBytes = 0L
@@ -83,6 +84,7 @@ internal class VeryFitBleClient(private val context: Context) {
     private var uploadSent = 0
     private var uploadAcknowledged = 0
     private var uploadAckBatchCount = 0
+    private var legacyPackingRetried = false
     private var closeQueued = false
     private var awaitingApplyAck = false
     private var protocolSequence = 1
@@ -115,8 +117,28 @@ internal class VeryFitBleClient(private val context: Context) {
         if (notificationReady && !watchfaceListReceived) {
             val message = if (authenticated) context.getString(R.string.error_watch_slots)
             else context.getString(R.string.error_auth_challenge)
-            Log.e(TAG, "Watch initialization timed out: authenticated=$authenticated")
+            watchfaceListTimeoutCount++
+            AppDiagnostics.error(
+                context,
+                TAG,
+                "Watch initialization timed out: authenticated=$authenticated pendingUpload=${pendingUpload != null} " +
+                    "slotQueryRetries=$watchfaceListRetryCount timeoutCount=$watchfaceListTimeoutCount"
+            )
+            if (pendingUpload != null && watchfaceListTimeoutCount >= MAX_WATCHFACE_LIST_TIMEOUTS) {
+                pendingUpload = null
+                AppDiagnostics.warn(context, TAG, "Cancelled queued upload after repeated watchface-list timeouts")
+            }
             failConnection(message)
+        }
+    }
+    private val watchfaceListRetry: Runnable = Runnable {
+        if (notificationReady && authenticated && !watchfaceListReceived && watchfaceListRetryCount < MAX_WATCHFACE_LIST_RETRIES) {
+            watchfaceListRetryCount++
+            AppDiagnostics.warn(context, TAG, "No watchface-list response; retrying query ($watchfaceListRetryCount/$MAX_WATCHFACE_LIST_RETRIES)")
+            sendFramed(CMD_WATCHFACE_LIST, ByteArray(0))
+            if (watchfaceListRetryCount < MAX_WATCHFACE_LIST_RETRIES) {
+                main.postDelayed(watchfaceListRetry, WATCHFACE_LIST_RETRY_DELAY_MS)
+            }
         }
     }
     private val uploadTimeout = Runnable {
@@ -133,18 +155,18 @@ internal class VeryFitBleClient(private val context: Context) {
     fun startScan() {
         val bluetooth = adapter
         if (bluetooth == null) {
-            error.value = context.getString(R.string.error_bluetooth_unsupported)
+            reportError(context.getString(R.string.error_bluetooth_unsupported))
             return
         }
         if (!bluetooth.isEnabled) {
-            error.value = context.getString(R.string.error_bluetooth_disabled)
+            reportError(context.getString(R.string.error_bluetooth_disabled))
             return
         }
         stopScan(showResults = false)
         try {
             val scanner = bluetooth.bluetoothLeScanner
             if (scanner == null) {
-                error.value = context.getString(R.string.error_bluetooth_unsupported)
+                reportError(context.getString(R.string.error_bluetooth_unsupported))
                 return
             }
             found.clear()
@@ -175,7 +197,7 @@ internal class VeryFitBleClient(private val context: Context) {
                 override fun onScanFailed(errorCode: Int) {
                     scanning.value = false
                     status.value = context.getString(R.string.watch_scan_failed)
-                    error.value = context.getString(R.string.error_scan_failed, errorCode)
+                    reportError(context.getString(R.string.error_scan_failed, errorCode))
                 }
             }
             scanCallback = callback
@@ -183,10 +205,10 @@ internal class VeryFitBleClient(private val context: Context) {
             main.postDelayed(scanTimeout, SCAN_DURATION_MS)
         } catch (e: SecurityException) {
             scanning.value = false
-            error.value = context.getString(R.string.error_bluetooth_permission)
+            reportError(context.getString(R.string.error_bluetooth_permission), e)
         } catch (e: Exception) {
             scanning.value = false
-            error.value = e.localizedMessage ?: context.getString(R.string.error_scan_failed, -1)
+            reportError(e.localizedMessage ?: context.getString(R.string.error_scan_failed, -1), e)
         }
     }
 
@@ -219,6 +241,8 @@ internal class VeryFitBleClient(private val context: Context) {
         uploadInterruptedByReconnect = false
         authenticated = false
         watchfaceListReceived = false
+        watchfaceListRetryCount = 0
+        watchfaceListTimeoutCount = 0
         storedAuthAttempt = false
         rebindAttempted = false
         pendingAuth = null
@@ -235,14 +259,14 @@ internal class VeryFitBleClient(private val context: Context) {
             status.value = context.getString(R.string.watch_connecting, candidate.name)
             gatt = candidate.device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
                 ?: run {
-                    error.value = context.getString(R.string.error_connection_failed)
+                    reportError(context.getString(R.string.error_connection_failed))
                     return
                 }
             main.postDelayed(connectionTimeout, CONNECTION_TIMEOUT_MS)
         } catch (e: SecurityException) {
-            error.value = context.getString(R.string.error_bluetooth_permission)
+            reportError(context.getString(R.string.error_bluetooth_permission), e)
         } catch (e: Exception) {
-            error.value = e.localizedMessage ?: context.getString(R.string.error_connection_failed)
+            reportError(e.localizedMessage ?: context.getString(R.string.error_connection_failed), e)
         }
     }
 
@@ -276,11 +300,12 @@ internal class VeryFitBleClient(private val context: Context) {
 
     private fun queueUpload(upload: Upload) {
         if (!connected.value || !notificationReady) {
-            error.value = context.getString(R.string.error_watch_not_ready)
+            reportError(context.getString(R.string.error_watch_not_ready))
             return
         }
         if (installing.value || pendingUpload != null) {
-            error.value = context.getString(R.string.error_install_in_progress)
+            if (installing.value) reportError(context.getString(R.string.error_install_in_progress))
+            else status.value = context.getString(R.string.watch_reading_slots)
             return
         }
         pendingUpload = upload
@@ -292,10 +317,16 @@ internal class VeryFitBleClient(private val context: Context) {
         disconnect()
     }
 
+    fun reportError(message: String, cause: Throwable? = null) {
+        error.value = message
+        AppDiagnostics.error(context, TAG, message, cause)
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(callbackGatt: BluetoothGatt, statusCode: Int, newState: Int) {
             main.post {
                 if (callbackGatt !== gatt) return@post
+                AppDiagnostics.info(context, TAG, "GATT connection callback: status=$statusCode state=$newState")
                 if (newState == BluetoothProfile.STATE_CONNECTED && statusCode == BluetoothGatt.GATT_SUCCESS) {
                     main.removeCallbacks(connectionTimeout)
                     connected.value = true
@@ -315,7 +346,7 @@ internal class VeryFitBleClient(private val context: Context) {
                         context.getString(R.string.error_gatt_status, statusCode)
                     }
                     val uploadWasInterrupted = installing.value
-                    Log.w(TAG, "GATT disconnected: status=$statusCode manual=$wasManual uploadActive=$uploadWasInterrupted reconnect=$reconnectWanted")
+                    AppDiagnostics.warn(context, TAG, "GATT disconnected: status=$statusCode manual=$wasManual uploadActive=$uploadWasInterrupted reconnect=$reconnectWanted")
                     connected.value = false
                     connectedWatchName.value = null
                     connectedWatchNumber.value = null
@@ -332,7 +363,7 @@ internal class VeryFitBleClient(private val context: Context) {
                     writeInFlight = false
                     closeGatt()
                     if (!wasManual) {
-                        error.value = disconnectMessage
+                        reportError(disconnectMessage)
                         if (reconnectWanted) scheduleReconnect(disconnectMessage)
                         else status.value = context.getString(R.string.watch_disconnected)
                     }
@@ -348,10 +379,13 @@ internal class VeryFitBleClient(private val context: Context) {
                     failConnection(context.getString(R.string.error_services_failed))
                     return@post
                 }
+                val discoveredServices = callbackGatt.services.joinToString(",") { it.uuid.toString() }
+                AppDiagnostics.info(context, TAG, "GATT services discovered: count=${callbackGatt.services.size} uuids=$discoveredServices")
                 val service = callbackGatt.getService(SERVICE_UUID)
                 writer = service?.getCharacteristic(WRITE_UUID)
                 notifier = service?.getCharacteristic(NOTIFY_UUID)
                 if (writer == null || notifier == null) {
+                    AppDiagnostics.warn(context, TAG, "Transfer service incomplete: serviceFound=${service != null} writeFound=${writer != null} notifyFound=${notifier != null}")
                     failConnection(context.getString(R.string.error_not_gtx10))
                     return@post
                 }
@@ -365,7 +399,7 @@ internal class VeryFitBleClient(private val context: Context) {
                     return@post
                 }
                 writeWithResponse = supportsWriteWithResponse
-                Log.i(TAG, "Watch write characteristic properties=$props; responseWrites=$writeWithResponse noResponseWrites=$supportsWriteWithoutResponse")
+                AppDiagnostics.info(context, TAG, "Watch write characteristic properties=$props; responseWrites=$writeWithResponse noResponseWrites=$supportsWriteWithoutResponse")
                 try {
                     if (!callbackGatt.requestMtu(DESIRED_MTU)) enableNotifications(callbackGatt)
                     else main.postDelayed(mtuTimeout, MTU_TIMEOUT_MS)
@@ -380,7 +414,7 @@ internal class VeryFitBleClient(private val context: Context) {
                 if (callbackGatt !== gatt) return@post
                 main.removeCallbacks(mtuTimeout)
                 mtu = if (statusCode == BluetoothGatt.GATT_SUCCESS) value else 23
-                Log.i(TAG, "Negotiated BLE MTU=$mtu status=$statusCode")
+                AppDiagnostics.info(context, TAG, "Negotiated BLE MTU=$mtu status=$statusCode")
                 enableNotifications(callbackGatt)
             }
         }
@@ -407,7 +441,7 @@ internal class VeryFitBleClient(private val context: Context) {
                 }
                 reconnecting.value = false
                 status.value = context.getString(R.string.watch_authenticating)
-                Log.i(TAG, "GATT notifications enabled; starting VeryFit bind handshake")
+                AppDiagnostics.info(context, TAG, "GATT notifications enabled; starting VeryFit bind handshake")
                 beginBind()
             }
         }
@@ -427,7 +461,7 @@ internal class VeryFitBleClient(private val context: Context) {
                 if (callbackGatt !== gatt) return@post
                 if (statusCode != BluetoothGatt.GATT_SUCCESS) {
                     writeInFlight = false
-                    Log.e(TAG, "GATT write callback failed: opcode=$lastWriteOpcode bytes=$lastWriteSize status=$statusCode")
+                    AppDiagnostics.error(context, TAG, "GATT write callback failed: opcode=$lastWriteOpcode bytes=$lastWriteSize status=$statusCode")
                     failConnection(context.getString(R.string.error_write_callback_failed, lastWriteOpcode, lastWriteSize, statusCode))
                     return@post
                 }
@@ -490,7 +524,7 @@ internal class VeryFitBleClient(private val context: Context) {
         }
         if (savedAuth != null && savedAuth.isNotEmpty()) {
             storedAuthAttempt = true
-            Log.i(TAG, "Authenticating with saved VeryFit bind key")
+            AppDiagnostics.info(context, TAG, "Authenticating with saved VeryFit bind key")
             sendShort(4, 5, byteArrayOf(savedAuth.size.toByte(), (savedAuth.size ushr 8).toByte()) + savedAuth)
         } else {
             sendBindRequest()
@@ -499,7 +533,7 @@ internal class VeryFitBleClient(private val context: Context) {
 
     private fun sendBindRequest() {
         storedAuthAttempt = false
-        Log.i(TAG, "Requesting VeryFit bind challenge")
+        AppDiagnostics.info(context, TAG, "Requesting VeryFit bind challenge")
         sendShort(4, 1, byteArrayOf(2, 2, 1, 3))
     }
 
@@ -523,7 +557,7 @@ internal class VeryFitBleClient(private val context: Context) {
                     response[index + 6] = (challenge[index].toInt() xor challenge[index + 6].toInt()).toByte()
                 }
                 pendingAuth = response
-                Log.i(TAG, "Received VeryFit challenge; sending bind response")
+                AppDiagnostics.info(context, TAG, "Received VeryFit challenge; sending bind response")
                 sendShort(4, 5, byteArrayOf(response.size.toByte(), 0) + response)
             }
             3, 5 -> {
@@ -538,14 +572,14 @@ internal class VeryFitBleClient(private val context: Context) {
                     authenticated = true
                     watchfaceListReceived = false
                     status.value = context.getString(R.string.watch_reading_slots)
-                    Log.i(TAG, "VeryFit bind accepted; querying watchface slots and free storage")
-                    sendFramed(CMD_WATCHFACE_LIST, ByteArray(0))
+                    AppDiagnostics.info(context, TAG, "VeryFit bind accepted; querying watchface slots and free storage")
+                    requestWatchfaceList()
                 } else if (storedAuthAttempt && !rebindAttempted) {
                     context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
                         .remove(authPreferenceKey())
                         .apply()
                     rebindAttempted = true
-                    Log.w(TAG, "Saved VeryFit bind key rejected; requesting a fresh challenge")
+                    AppDiagnostics.warn(context, TAG, "Saved VeryFit bind key rejected; requesting a fresh challenge")
                     sendBindRequest()
                 } else {
                     failConnection(context.getString(R.string.error_auth_rejected))
@@ -563,6 +597,24 @@ internal class VeryFitBleClient(private val context: Context) {
         main.post {
             if (callbackGatt !== gatt || characteristicUuid != NOTIFY_UUID || data.isEmpty()) return@post
             when (data[0].toInt() and 0xff) {
+                FILE_MARKER -> Unit // File acknowledgements are summarized by upload progress entries.
+                FRAME_MARKER -> {
+                    if (pendingProtocolFrame != null && !hasFrameMagic(data)) {
+                        AppDiagnostics.info(context, TAG, "Incoming protocol continuation: bytes=${data.size} payloadBytes=${(data.size - 1).coerceAtLeast(0)}")
+                    } else {
+                        val header = if (data.size >= 12) {
+                            "command=0x${uint16(data, 8).toString(16)} sequence=${uint16(data, 10)}"
+                        } else "headerBytes=${data.size}"
+                        AppDiagnostics.info(context, TAG, "Incoming framed BLE notification: bytes=${data.size} $header")
+                    }
+                }
+                else -> {
+                    val group = data[0].toInt() and 0xff
+                    val key = data.getOrNull(1)?.toInt()?.and(0xff)
+                    AppDiagnostics.info(context, TAG, "Incoming short BLE notification: group=$group key=$key payloadBytes=${(data.size - 2).coerceAtLeast(0)}")
+                }
+            }
+            when (data[0].toInt() and 0xff) {
                 FILE_MARKER -> handleFileReply(data)
                 FRAME_MARKER -> handleProtocolFragment(data)
                 else -> handleProtocolFragment(data)
@@ -575,30 +627,39 @@ internal class VeryFitBleClient(private val context: Context) {
         val upload = pendingUpload ?: return
         if (watchSlots <= 0 || watchFaceCount >= watchSlots) {
             pendingUpload = null
-            error.value = context.getString(R.string.error_watch_slots_full)
-            Log.w(TAG, "Upload stopped: watch has $watchFaceCount faces in $watchSlots slots")
+            reportError(context.getString(R.string.error_watch_slots_full))
+            AppDiagnostics.warn(context, TAG, "Upload stopped: watch has $watchFaceCount faces in $watchSlots slots")
             return
         }
         if (upload.iwf.size.toLong() > watchFreeBytes) {
             pendingUpload = null
-            error.value = context.getString(R.string.error_watch_space, upload.iwf.size, watchFreeBytes)
-            Log.w(TAG, "Upload stopped: face needs ${upload.iwf.size} bytes, watch reports $watchFreeBytes free")
+            reportError(context.getString(R.string.error_watch_space, upload.iwf.size, watchFreeBytes))
+            AppDiagnostics.warn(context, TAG, "Upload stopped: face needs ${upload.iwf.size} bytes, watch reports $watchFreeBytes free")
             return
         }
-        val fileNumber = (1..(watchSlots + watchFaceCount + 10))
-            .firstOrNull { "static_$it.iwf" !in occupiedFiles }
-        if (fileNumber == null) {
+        // The watch accepts sideloaded faces under the custom_<id>.iwf name.
+        // static_N.iwf is the watch's internal slot naming scheme; sending that
+        // reserved name in D1 START_TRANSFER is rejected by Watch 5 firmware.
+        // Keep the legacy custom_<number> convention and avoid names already
+        // present in the watch's slot list.
+        val seed = (System.currentTimeMillis() % 1_000_000L).toInt()
+        val customNumber = (0 until 1_000_000)
+            .asSequence()
+            .map { (seed + it) % 1_000_000 }
+            .firstOrNull { "custom_$it.iwf" !in occupiedFiles }
+        if (customNumber == null) {
             pendingUpload = null
-            error.value = context.getString(R.string.error_watch_slots_full)
-            Log.w(TAG, "Upload stopped: no unused static_N.iwf filename")
+            reportError(context.getString(R.string.error_watch_slots_full))
+            AppDiagnostics.warn(context, TAG, "Upload stopped: no unused custom_N.iwf filename")
             return
         }
         pendingUpload = null
         activeUpload = upload
-        uploadFileName = "static_$fileNumber.iwf.lz"
+        uploadFileName = "custom_$customNumber.iwf.lz"
         uploadSent = 0
         uploadAcknowledged = 0
         uploadAckBatchCount = 0
+        legacyPackingRetried = false
         closeQueued = false
         awaitingApplyAck = false
         nextWriteAllowedAtMs = 0L
@@ -610,22 +671,49 @@ internal class VeryFitBleClient(private val context: Context) {
         status.value = context.getString(R.string.watch_upload_starting)
         try {
             val requested = gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) == true
-            Log.i(TAG, "Requested high BLE connection priority for upload: accepted=$requested")
+            AppDiagnostics.info(context, TAG, "Requested high BLE connection priority for upload: accepted=$requested")
         } catch (_: SecurityException) {
-            Log.w(TAG, "Could not request high BLE connection priority for upload")
+            AppDiagnostics.warn(context, TAG, "Could not request high BLE connection priority for upload")
         }
-        Log.i(TAG, "Start watchface upload: route=${upload.mode} filename=$uploadFileName iwfBytes=${upload.iwf.size} packedBytes=${upload.packed.size} freeBytes=$watchFreeBytes slots=$watchFaceCount/$watchSlots")
+        AppDiagnostics.info(context, TAG, "Start watchface upload: route=${upload.mode} filename=$uploadFileName iwfBytes=${upload.iwf.size} packedBytes=${upload.packed.size} freeBytes=$watchFreeBytes slots=$watchFaceCount/$watchSlots")
         sendFileOpen(operation = 8, size = upload.iwf.size, filename = uploadFileName)
     }
 
     private fun handleFileReply(packet: ByteArray) {
         if (!installing.value || packet.size < 3) return
         main.removeCallbacks(uploadTimeout)
-        if (packet[2].toInt() != 0) {
-            finishUpload(false, context.getString(R.string.error_watch_refused, packet[2].toInt() and 0xff))
+        val replyOpcode = packet[1].toInt() and 0xff
+        val replyStatus = packet[2].toInt() and 0xff
+        if (replyOpcode != 2) {
+            AppDiagnostics.info(context, TAG, "D1 control reply: opcode=$replyOpcode status=$replyStatus bytes=${packet.size}")
+        }
+        if (replyStatus != 0) {
+            val upload = activeUpload
+            if (replyOpcode == 1 && replyStatus == 22 && upload != null && !legacyPackingRetried) {
+                val legacyPacked = runCatching { IwfConverter.packLegacyLiteralForTransfer(upload.iwf) }.getOrNull()
+                if (legacyPacked != null && legacyPacked.size != upload.packed.size) {
+                    legacyPackingRetried = true
+                    activeUpload = upload.copy(packed = legacyPacked)
+                    uploadSent = 0
+                    uploadAcknowledged = 0
+                    uploadAckBatchCount = 0
+                    closeQueued = false
+                    progress.intValue = 0
+                    status.value = context.getString(R.string.watch_upload_starting)
+                    AppDiagnostics.warn(
+                        context,
+                        TAG,
+                        "Watch rejected compressed START_TRANSFER with status 22; retrying legacy literal FastLZ " +
+                            "(${upload.packed.size} -> ${legacyPacked.size} bytes)"
+                    )
+                    sendFileOpen(operation = 8, size = upload.iwf.size, filename = uploadFileName)
+                    return
+                }
+            }
+            finishUpload(false, context.getString(R.string.error_watch_refused, replyStatus))
             return
         }
-        when (packet[1].toInt() and 0xff) {
+        when (replyOpcode) {
             8 -> {
                 val data = activeUpload ?: return
                 sendFileOpen(operation = 1, size = data.packed.size, filename = uploadFileName)
@@ -643,7 +731,7 @@ internal class VeryFitBleClient(private val context: Context) {
                 uploadAcknowledged = uploadSent
                 uploadAckBatchCount++
                 if (uploadAckBatchCount % 10 == 0) {
-                    Log.i(TAG, "Upload progress acknowledged: $uploadAcknowledged/${activeUpload?.packed?.size ?: 0} bytes")
+                    AppDiagnostics.info(context, TAG, "Upload progress acknowledged: $uploadAcknowledged/${activeUpload?.packed?.size ?: 0} bytes")
                 }
                 val data = activeUpload?.packed ?: return
                 if (uploadSent < data.size) sendUploadBatch()
@@ -693,7 +781,7 @@ internal class VeryFitBleClient(private val context: Context) {
             // here leaves some watches stuck at 99% indefinitely.
             closeQueued = true
             enqueue(closePacket(data))
-            Log.i(TAG, "Queue final watchface packet after ${data.size} bytes")
+            AppDiagnostics.info(context, TAG, "Queue final watchface packet after ${data.size} bytes")
         }
         progress.intValue = ((uploadAcknowledged.toLong() * 100L) / data.size.coerceAtLeast(1)).toInt().coerceAtMost(99)
         status.value = context.getString(R.string.watch_uploading, progress.intValue)
@@ -701,6 +789,14 @@ internal class VeryFitBleClient(private val context: Context) {
     }
 
     private fun finishUpload(success: Boolean, message: String) {
+        val completedUpload = activeUpload
+        if (success && completedUpload != null && watchfaceListReceived) {
+            val installedFile = uploadFileName.removeSuffix(".lz")
+            watchFaceCount = (watchFaceCount + 1).coerceAtMost(watchSlots)
+            watchFreeBytes = (watchFreeBytes - completedUpload.iwf.size).coerceAtLeast(0L)
+            occupiedFiles = occupiedFiles + installedFile
+            AppDiagnostics.info(context, TAG, "Updated local watchface cache after install: faces=$watchFaceCount/$watchSlots freeBytes=$watchFreeBytes file=$installedFile")
+        }
         installing.value = false
         awaitingApplyAck = false
         pendingProtocolFrame = null
@@ -709,16 +805,19 @@ internal class VeryFitBleClient(private val context: Context) {
         activeUpload = null
         pendingUpload = null
         status.value = message
-        if (!success) error.value = message
+        if (!success) reportError(message)
         main.removeCallbacks(uploadTimeout)
         try {
             gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
         } catch (_: SecurityException) {
-            Log.w(TAG, "Could not restore balanced BLE connection priority")
+            AppDiagnostics.warn(context, TAG, "Could not restore balanced BLE connection priority")
         }
         if (success) {
-            watchfaceListReceived = false
-            main.postDelayed({ requestWatchfaceList() }, WATCHFACE_LIST_REFRESH_DELAY_MS)
+            // The watch has acknowledged the installation. Keep its current slot
+            // data and update the local cache instead of immediately querying the
+            // list again; some firmware versions do not answer that refresh and
+            // the startup timeout would close an otherwise healthy BLE session.
+            watchfaceListReceived = true
         }
     }
 
@@ -731,7 +830,7 @@ internal class VeryFitBleClient(private val context: Context) {
         putInt32(packet, 3, size)
         packet[7] = 2
         name.copyInto(packet, destinationOffset = 8)
-        Log.i(TAG, "Queue file transfer command: opcode=$operation size=$size filename=$filename")
+        AppDiagnostics.info(context, TAG, "Queue file transfer command: opcode=$operation size=$size filename=$filename")
         enqueue(packet)
         armUploadTimeout()
     }
@@ -811,39 +910,60 @@ internal class VeryFitBleClient(private val context: Context) {
 
     private fun handleProtocolFragment(data: ByteArray) {
         val unfinished = pendingProtocolFrame
-        if (unfinished != null && (data[0].toInt() and 0xff) != FRAME_MARKER) {
+        // Each continuation carries a one-byte 0x33 transport marker, too. Only
+        // a chunk containing the complete frame magic can start a new protocol frame.
+        if (unfinished != null && !hasFrameMagic(data)) {
             if (data.size > 1) unfinished.write(data, 1, data.size - 1)
             if (unfinished.size() >= pendingProtocolFrameLength) {
                 val completed = unfinished.toByteArray().copyOf(pendingProtocolFrameLength)
                 pendingProtocolFrame = null
                 consumeProtocolFrame(completed)
+            } else {
+                AppDiagnostics.info(context, TAG, "Protocol response fragment accumulated: bytes=${unfinished.size()}/$pendingProtocolFrameLength")
             }
             return
         }
-        if (unfinished != null) pendingProtocolFrame = null
+        if (unfinished != null) {
+            AppDiagnostics.warn(context, TAG, "Discarding incomplete protocol response: bytes=${unfinished.size()}/$pendingProtocolFrameLength")
+            pendingProtocolFrame = null
+        }
         if ((data[0].toInt() and 0xff) != FRAME_MARKER) {
             if (data.size >= 2) {
                 handleShortPacket(data[0].toInt() and 0xff, data[1].toInt() and 0xff, data.copyOfRange(2, data.size))
             }
             return
         }
-        if (!hasFrameMagic(data) || data.size < 8) return
+        if (!hasFrameMagic(data) || data.size < 8) {
+            AppDiagnostics.warn(context, TAG, "Discarded protocol response start: bytes=${data.size} hasMagic=${hasFrameMagic(data)}")
+            return
+        }
         val expected = uint16(data, 6) + 3
         if (data.size >= expected) consumeProtocolFrame(data.copyOf(expected))
         else {
             pendingProtocolFrameLength = expected
             pendingProtocolFrame = ByteArrayOutputStream(expected).apply { write(data) }
+            AppDiagnostics.info(context, TAG, "Protocol response frame started: received=${data.size}/$expected bytes")
         }
     }
 
     private fun consumeProtocolFrame(frame: ByteArray) {
-        if (!hasFrameMagic(frame) || frame.size < 14) return
+        if (!hasFrameMagic(frame) || frame.size < 14) {
+            AppDiagnostics.warn(context, TAG, "Discarded protocol response: invalid magic or short frame (${frame.size} bytes)")
+            return
+        }
         val declared = uint16(frame, 6)
-        if (frame.size != declared + 3) return
+        if (frame.size != declared + 3) {
+            AppDiagnostics.warn(context, TAG, "Discarded protocol response: frame length mismatch actual=${frame.size} declared=${declared + 3}")
+            return
+        }
         val storedCrc = uint16(frame, frame.size - 2)
-        if (storedCrc != crc16(frame, 1, frame.size - 3)) return
+        if (storedCrc != crc16(frame, 1, frame.size - 3)) {
+            AppDiagnostics.warn(context, TAG, "Discarded protocol response: CRC mismatch command=0x${uint16(frame, 8).toString(16)} sequence=${uint16(frame, 10)} bytes=${frame.size}")
+            return
+        }
         val command = uint16(frame, 8)
         val payload = frame.copyOfRange(12, frame.size - 2)
+        AppDiagnostics.info(context, TAG, "Decoded protocol response: command=0x${command.toString(16)} sequence=${uint16(frame, 10)} payloadBytes=${payload.size}")
         when (command) {
             CMD_WATCHFACE_LIST -> if (authenticated) handleWatchfaceList(payload)
             CMD_APPLY_WATCHFACE -> if (awaitingApplyAck) {
@@ -859,10 +979,13 @@ internal class VeryFitBleClient(private val context: Context) {
 
     private fun handleWatchfaceList(payload: ByteArray) {
         main.removeCallbacks(initializationTimeout)
+        main.removeCallbacks(watchfaceListRetry)
+        watchfaceListRetryCount = 0
+        watchfaceListTimeoutCount = 0
         if (payload.size < 63) {
             watchfaceListReceived = false
-            error.value = context.getString(R.string.error_watch_slots)
-            Log.e(TAG, "Watchface list is too short: ${payload.size} bytes")
+            reportError(context.getString(R.string.error_watch_slots))
+            AppDiagnostics.error(context, TAG, "Watchface list is too short: ${payload.size} bytes")
             return
         }
         watchSlots = uint16(payload, 1)
@@ -879,16 +1002,20 @@ internal class VeryFitBleClient(private val context: Context) {
         watchfaceListReceived = true
         status.value = context.getString(R.string.watch_ready)
         error.value = null
-        Log.i(TAG, "Watchface storage ready: faces=$watchFaceCount/$watchSlots freeBytes=$watchFreeBytes files=${filenames.joinToString()}")
+        AppDiagnostics.info(context, TAG, "Watchface storage ready: faces=$watchFaceCount/$watchSlots freeBytes=$watchFreeBytes files=${filenames.joinToString()}")
         startPendingUpload()
     }
 
     private fun requestWatchfaceList() {
         if (!notificationReady || !authenticated) return
         watchfaceListReceived = false
+        watchfaceListRetryCount = 0
         status.value = context.getString(R.string.watch_reading_slots)
         main.removeCallbacks(initializationTimeout)
+        main.removeCallbacks(watchfaceListRetry)
         main.postDelayed(initializationTimeout, INITIALIZATION_TIMEOUT_MS)
+        main.postDelayed(watchfaceListRetry, WATCHFACE_LIST_RETRY_DELAY_MS)
+        AppDiagnostics.info(context, TAG, "Sending watchface-list query: sequence=$protocolSequence")
         sendFramed(CMD_WATCHFACE_LIST, ByteArray(0))
     }
 
@@ -939,11 +1066,12 @@ internal class VeryFitBleClient(private val context: Context) {
         val characteristic = writer ?: return
         val nextPacket = writeQueue.peekFirst() ?: return
         val nextOpcode = nextPacket.getOrNull(1)?.toInt()?.and(0xff)
-        // The watch's built-in catalogue transfer historically used ATT Write
-        // Commands for file chunks, with protocol ACKs after a bounded window.
-        // Keep control packets and user-selected files on acknowledged writes.
-        val useWriteWithResponse = !(activeUpload?.mode == UploadMode.BUILT_IN &&
-            nextOpcode == 2 && supportsWriteWithoutResponse) && writeWithResponse
+        // Preserve the older client's ATT Write Command mode for the D1
+        // exchange. D1 has its own application-level acknowledgements, so the
+        // additional ATT Write Request acknowledgement is not needed here.
+        val isFileTransferPacket = nextPacket.firstOrNull()?.toInt()?.and(0xff) == FILE_MARKER
+        val useWriteWithResponse = !(activeUpload != null && isFileTransferPacket && supportsWriteWithoutResponse) &&
+            writeWithResponse
         if (!useWriteWithResponse) {
             val waitMs = nextWriteAllowedAtMs - SystemClock.elapsedRealtime()
             if (waitMs > 0) {
@@ -957,7 +1085,7 @@ internal class VeryFitBleClient(private val context: Context) {
         lastWriteOpcode = packet.getOrNull(1)?.toInt()?.and(0xff) ?: -1
         lastWriteSize = packet.size
         if (lastWriteOpcode != 2) {
-            Log.i(TAG, "Queue BLE write: opcode=$lastWriteOpcode bytes=$lastWriteSize mtu=$mtu response=$useWriteWithResponse")
+            AppDiagnostics.info(context, TAG, "Queue BLE write: opcode=$lastWriteOpcode bytes=$lastWriteSize mtu=$mtu response=$useWriteWithResponse")
         }
         try {
             val type = if (useWriteWithResponse) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -966,7 +1094,7 @@ internal class VeryFitBleClient(private val context: Context) {
                 val result = activeGatt.writeCharacteristic(characteristic, packet, type)
                 if (result != BluetoothGatt.GATT_SUCCESS) {
                     writeInFlight = false
-                    Log.e(TAG, "Bluetooth API rejected write: opcode=$lastWriteOpcode bytes=$lastWriteSize result=$result")
+                    AppDiagnostics.error(context, TAG, "Bluetooth API rejected write: opcode=$lastWriteOpcode bytes=$lastWriteSize result=$result")
                     val busy = Build.VERSION.SDK_INT >= 33 && result == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY
                     if (!busy || !retryRejectedWrite(packet, result)) {
                         failConnection(context.getString(R.string.error_write_api_failed, lastWriteOpcode, lastWriteSize, result))
@@ -988,7 +1116,7 @@ internal class VeryFitBleClient(private val context: Context) {
                 val started = activeGatt.writeCharacteristic(characteristic)
                 if (!started) {
                     writeInFlight = false
-                    Log.e(TAG, "Android rejected write locally: opcode=$lastWriteOpcode bytes=$lastWriteSize mtu=$mtu props=${characteristic.properties} response=$useWriteWithResponse")
+                    AppDiagnostics.error(context, TAG, "Android rejected write locally: opcode=$lastWriteOpcode bytes=$lastWriteSize mtu=$mtu props=${characteristic.properties} response=$useWriteWithResponse")
                     if (!retryRejectedWrite(packet, null)) {
                         failConnection(context.getString(R.string.error_write_local_failed, lastWriteOpcode, lastWriteSize))
                     }
@@ -1012,14 +1140,14 @@ internal class VeryFitBleClient(private val context: Context) {
         writeRetryCount++
         writeQueue.addFirst(packet)
         val delay = WRITE_RETRY_DELAY_MS * writeRetryCount
-        Log.w(TAG, "Retry BLE write ${writeRetryCount}/$MAX_WRITE_RETRIES after ${delay}ms (status=${status ?: "legacy-busy"})")
+        AppDiagnostics.warn(context, TAG, "Retry BLE write ${writeRetryCount}/$MAX_WRITE_RETRIES after ${delay}ms (status=${status ?: "legacy-busy"})")
         main.removeCallbacks(rejectedWriteRetry)
         main.postDelayed(rejectedWriteRetry, delay)
         return true
     }
 
     private fun failConnection(message: String) {
-        Log.e(TAG, "BLE connection failure: $message")
+        AppDiagnostics.error(context, TAG, "BLE connection failure: $message")
         val reconnectWanted = desiredConnection && connectionEverReady && !manualDisconnect
         error.value = message
         if (installing.value) finishUpload(false, message)
@@ -1040,7 +1168,7 @@ internal class VeryFitBleClient(private val context: Context) {
         reconnectAttempts++
         reconnecting.value = true
         status.value = context.getString(R.string.watch_reconnecting, connectionCandidate?.name.orEmpty())
-        Log.w(TAG, "Scheduling watch reconnect in ${delay}ms (attempt=$reconnectAttempts): $reason")
+        AppDiagnostics.warn(context, TAG, "Scheduling watch reconnect in ${delay}ms (attempt=$reconnectAttempts): $reason")
         main.removeCallbacks(reconnectRunnable)
         main.postDelayed(reconnectRunnable, delay)
     }
@@ -1068,7 +1196,7 @@ internal class VeryFitBleClient(private val context: Context) {
                 scheduleReconnect(context.getString(R.string.error_connection_failed))
                 return
             }
-            Log.i(TAG, "Reconnecting to watch ${candidate.name}")
+            AppDiagnostics.info(context, TAG, "Reconnecting to watch ${candidate.name}")
             main.postDelayed(connectionTimeout, CONNECTION_TIMEOUT_MS)
         } catch (e: SecurityException) {
             scheduleReconnect(context.getString(R.string.error_bluetooth_permission))
@@ -1096,6 +1224,7 @@ internal class VeryFitBleClient(private val context: Context) {
         main.removeCallbacks(mtuTimeout)
         main.removeCallbacks(notificationTimeout)
         main.removeCallbacks(initializationTimeout)
+        main.removeCallbacks(watchfaceListRetry)
         main.removeCallbacks(uploadTimeout)
         notificationSetupStarted = false
     }
@@ -1138,7 +1267,9 @@ internal class VeryFitBleClient(private val context: Context) {
         private const val MTU_TIMEOUT_MS = 3_000L
         private const val NOTIFICATION_TIMEOUT_MS = 8_000L
         private const val INITIALIZATION_TIMEOUT_MS = 45_000L
-        private const val WATCHFACE_LIST_REFRESH_DELAY_MS = 1_000L
+        private const val WATCHFACE_LIST_RETRY_DELAY_MS = 8_000L
+        private const val MAX_WATCHFACE_LIST_RETRIES = 2
+        private const val MAX_WATCHFACE_LIST_TIMEOUTS = 2
         private const val UPLOAD_TIMEOUT_MS = 45_000L
         private const val FINALIZE_TIMEOUT_MS = 180_000L
         private const val RECONNECT_BASE_DELAY_MS = 1_000L

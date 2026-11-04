@@ -1199,6 +1199,40 @@ internal object IwfConverter {
         return result.toByteArray()
     }
 
+    /** Legacy GTX10 FastLZ stream used by the previously working transfer path. */
+    fun packLegacyLiteralForTransfer(data: ByteArray): ByteArray {
+        require(data.isNotEmpty()) { "Cannot pack an empty IWF archive" }
+        val output = ByteArrayOutputStream(data.size + data.size / 32 + 128)
+        var offset = 0
+        while (offset < data.size) {
+            val size = min(LZ_BLOCK_SIZE, data.size - offset)
+            val block = ByteArrayOutputStream(size + size / 32 + 1)
+            var position = offset
+            val end = offset + size
+            var first = true
+            while (position < end) {
+                val count = min(32, end - position)
+                var control = count - 1
+                if (first) {
+                    control = control or 0x20
+                    first = false
+                }
+                block.write(control)
+                block.write(data, position, count)
+                position += count
+            }
+            val bytes = block.toByteArray()
+            writeU32BigEndian(output, bytes.size)
+            output.write(bytes)
+            offset += size
+        }
+        return output.toByteArray().also { packed ->
+            require(unpackFastLzFile(packed).contentEquals(data)) {
+                "Legacy FastLZ packing did not round-trip the IWF archive"
+            }
+        }
+    }
+
     /** FastLZ level-2 block encoder, compatible with the GTX10 transfer stream. */
     private fun packFastLzBlock(data: ByteArray, blockStart: Int, length: Int): ByteArray {
         val output = ByteArrayOutputStream(length)

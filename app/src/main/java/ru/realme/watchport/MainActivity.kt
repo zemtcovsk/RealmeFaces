@@ -2,6 +2,7 @@ package ru.realme.watchport
 
 import android.Manifest
 import android.content.Context
+import android.content.ClipData
 import android.content.res.Configuration
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -58,6 +59,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -96,6 +99,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
@@ -253,6 +257,9 @@ private fun WatchfacesApp() {
     var showSettings by remember { mutableStateOf(false) }
     var showLicense by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var diagnosticsEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
+    var diagnosticsHasFile by remember { mutableStateOf(AppDiagnostics.hasLog(context)) }
+    var diagnosticsMessage by remember { mutableStateOf<String?>(null) }
     val selectedFace = storeFaces.firstOrNull { it.id == selectedFaceId }
     val appLanguage = context.resources.configuration.locales[0]?.language ?: "en"
     val selectedVariant = selectedFace?.let { face ->
@@ -268,14 +275,47 @@ private fun WatchfacesApp() {
     val enableBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter?.isEnabled == true) ble.startScan()
-        else ble.error.value = context.getString(R.string.error_bluetooth_disabled)
+        else ble.reportError(context.getString(R.string.error_bluetooth_disabled))
     }
     val permissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         if (bluetoothPermissions.all { grants[it] == true }) {
             val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
             if (adapter?.isEnabled == true) ble.startScan()
             else enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-        } else ble.error.value = context.getString(R.string.error_bluetooth_permission)
+        } else ble.reportError(context.getString(R.string.error_bluetooth_permission))
+    }
+
+    fun setDiagnosticsEnabled(enabled: Boolean) {
+        AppDiagnostics.setEnabled(context, enabled)
+        diagnosticsEnabled = enabled
+        diagnosticsHasFile = AppDiagnostics.hasLog(context)
+        diagnosticsMessage = null
+    }
+
+    fun shareDiagnostics() {
+        val file = AppDiagnostics.createExportFile(context)
+        if (file == null) {
+            diagnosticsMessage = context.getString(R.string.diagnostics_empty)
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.diagnostics_share_subject))
+                putExtra(Intent.EXTRA_TEXT, context.getString(R.string.diagnostics_share_text))
+                putExtra(Intent.EXTRA_EMAIL, arrayOf(AppDiagnostics.SUPPORT_EMAIL))
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newUri(context.contentResolver, file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, context.getString(R.string.diagnostics_share_title)))
+            diagnosticsMessage = null
+        } catch (error: Exception) {
+            AppDiagnostics.error(context, "Diagnostics", "Could not share diagnostic log", error)
+            diagnosticsMessage = context.getString(R.string.diagnostics_share_failed)
+        }
+        diagnosticsHasFile = AppDiagnostics.hasLog(context)
     }
 
     val iwfDocumentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -307,6 +347,7 @@ private fun WatchfacesApp() {
                     }
                     selectedIwfFile = readyFile
                 } catch (error: Exception) {
+                    AppDiagnostics.error(context, "IWF", "Could not read selected watch-face file", error)
                     iwfFileError = error.localizedMessage ?: context.getString(R.string.error_invalid_iwf)
                 } finally {
                     readingIwfFile = false
@@ -321,7 +362,7 @@ private fun WatchfacesApp() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
             context.getSystemService(android.location.LocationManager::class.java)?.isLocationEnabled != true
         ) {
-            ble.error.value = context.getString(R.string.location_disabled)
+            ble.reportError(context.getString(R.string.location_disabled))
             return
         }
         val granted = bluetoothPermissions.all {
@@ -356,7 +397,7 @@ private fun WatchfacesApp() {
                 // Catalog faces keep the pre-file-picker transfer behavior.
                 ble.installBuiltIn(prepared.iwf, prepared.packed, context.getString(face.title))
             } catch (error: Exception) {
-                ble.error.value = error.localizedMessage ?: context.getString(R.string.error_invalid_iwf)
+                ble.reportError(error.localizedMessage ?: context.getString(R.string.error_invalid_iwf), error)
             } finally {
                 installingSelected = false
             }
@@ -555,6 +596,11 @@ private fun WatchfacesApp() {
             ) {
                 if (showSettings) {
                     SettingsPage(
+                        diagnosticsEnabled = diagnosticsEnabled,
+                        diagnosticsHasFile = diagnosticsHasFile,
+                        diagnosticsMessage = diagnosticsMessage,
+                        onDiagnosticsChanged = ::setDiagnosticsEnabled,
+                        onShareDiagnostics = ::shareDiagnostics,
                         onLicenseClick = { showLicense = true },
                         onAboutClick = { showAbout = true }
                     )
@@ -673,8 +719,60 @@ private fun WatchfacesApp() {
 }
 
 @Composable
-private fun SettingsPage(onLicenseClick: () -> Unit, onAboutClick: () -> Unit) {
+private fun SettingsPage(
+    diagnosticsEnabled: Boolean,
+    diagnosticsHasFile: Boolean,
+    diagnosticsMessage: String?,
+    onDiagnosticsChanged: (Boolean) -> Unit,
+    onShareDiagnostics: () -> Unit,
+    onLicenseClick: () -> Unit,
+    onAboutClick: () -> Unit
+) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = CardWhite,
+            border = BorderStroke(1.dp, Color(0xFFE6D78D))
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(stringResource(R.string.diagnostics_title), color = Ink, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.diagnostics_summary), color = MutedInk, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = diagnosticsEnabled,
+                        onCheckedChange = onDiagnosticsChanged,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Ink,
+                            checkedTrackColor = BrandYellow,
+                            uncheckedThumbColor = MutedInk
+                        )
+                    )
+                }
+                Button(
+                    onClick = onShareDiagnostics,
+                    enabled = diagnosticsHasFile,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink)
+                ) {
+                    Text(
+                        stringResource(R.string.diagnostics_share_button),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    diagnosticsMessage ?: stringResource(
+                        if (diagnosticsHasFile) R.string.diagnostics_share_hint else R.string.diagnostics_enable_hint
+                    ),
+                    color = if (diagnosticsMessage == null) MutedInk else Ink,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
         SettingsOption(
             title = stringResource(R.string.settings_license),
             subtitle = stringResource(R.string.settings_license_summary),
