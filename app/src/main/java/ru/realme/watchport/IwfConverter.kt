@@ -222,6 +222,13 @@ internal object IwfConverter {
         onProgress: (Int, ConversionStage) -> Unit = { _, _ -> }
     ): ConvertedFace {
         onProgress(2, ConversionStage.READ_LAYOUT)
+        if (source.hands.size >= 2) return convertAnalog(context, source, onProgress)
+        val lineRows = source.spriteGroups.filter { it.assetIds.size == 10 }.groupBy { it.y }
+        if (lineRows.size == 2 && lineRows.values.all { row -> row.map { it.x }.distinct().size == 1 } &&
+            source.spriteGroups.any { it.assetIds.size == 3 } &&
+            source.spriteGroups.any { it.assetIds.size == 6 } && source.widgetPlacements.isEmpty()) {
+            return convertStackedDigits(context, source, lineRows.values.map { it.first() }.sortedBy { it.y }, onProgress)
+        }
         val baseBytes = context.assets.open("base_gtx10.iwf").use { it.readBytes() }
         val (version, templateMembers) = parseArchive(baseBytes)
         require(version == 1) { "The bundled GTX10 face template has an unsupported version" }
@@ -565,7 +572,7 @@ internal object IwfConverter {
         val cleanName = source.faceName.trim().replace(Regex("[^\\p{L}\\p{N} _-]"), "").take(24).ifBlank { "HWT face" }
         layout.put("name", cleanName)
         layout.put("author", "Realme Watch Port")
-        layout.put("description", "HWT port · live data")
+        layout.put("description", "HWT port В· live data")
         layout.put("deviceId", "GTX10")
         layout.put("compress", "LZ4")
         layout.put("bkground", backgroundMember)
@@ -607,6 +614,151 @@ internal object IwfConverter {
         val liveFields = listOf("time", "date", "month", "week", "weather", "step", "heartrate", "calorie", "battery")
         onProgress(100, ConversionStage.COMPLETE)
         return ConvertedFace(archive, packed, cleanName, preview, liveFields, source.warnings + converterWarnings, readEditableWidgets(layout))
+    }
+
+    /** Two stacked rows with restricted tens and a full set of unit digits. */
+    private fun convertStackedDigits(context: Context, source: HwtInfo, rows: List<HwtSpriteGroup>, onProgress: (Int, ConversionStage) -> Unit): ConvertedFace {
+        val scale = min(TARGET_WIDTH.toFloat() / source.artwork.width, TARGET_HEIGHT.toFloat() / source.artwork.height)
+        val ox = (TARGET_WIDTH - source.artwork.width * scale) / 2f
+        val oy = (TARGET_HEIGHT - source.artwork.height * scale) / 2f
+        val background = renderFit(source.artwork, TARGET_WIDTH, TARGET_HEIGHT)
+        val members = arrayListOf(IwfMember("background_24bit.png", lz4Rgb565(background, false)))
+        val items = JSONArray()
+        val fonts = JSONArray()
+        // Preserve the small date below the two time rows when present.
+        fonts.put(JSONObject().put("name", "linedate").put("bpp", 16).put("format", "png"))
+        for (digit in 0..9) {
+            val bitmap = context.assets.open("gtx10/native-fonts/g43/${digit}_24bit.png").use { BitmapFactory.decodeStream(it) } ?: error("Missing date font")
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            for (i in pixels.indices) pixels[i] = (pixels[i] and -0x1000000) or 0x00ffffff
+            val white = Bitmap.createBitmap(pixels, bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+            members += IwfMember("linedate_${digit}_24bit", lz4Rgb565(white, true))
+            white.recycle(); bitmap.recycle()
+        }
+        val dateBounds = toTargetGeometry(140, 440, 72, 32, scale, ox, oy)
+        rows.forEachIndexed { index, group ->
+            val font = if (index == 0) "hour" else "min"
+            val digits = group.assetIds.map { id -> source.assets.first { it.id == id }.bitmap }
+            digits.forEachIndexed { digit, bitmap -> members += IwfMember("${font}_${digit}_24bit", lz4Rgb565(bitmap, true)) }
+            fonts.put(JSONObject().put("name", font).put("bpp", 16).put("format", "png"))
+            val tens = source.spriteGroups.first { it.y == group.y && it.x < group.x && it.assetIds.size in 3..6 }
+            val tensWidth = source.assets.first { it.id == tens.assetIds.first() }.bitmap.width
+            val bounds = toTargetGeometry(tens.x, group.y, group.x + digits.maxOf { it.width } - tens.x,
+                digits.maxOf { it.height }, scale, ox, oy)
+            items.put(JSONObject().put("widget", "custom").put("type", font).put("x", bounds.x).put("y", bounds.y)
+                .put("w", bounds.width).put("h", bounds.height).put("align", "center").put("style", 0)
+                .put("font", font).put("fontnum", 10).put("fgcolor", "0xFFFFFFFF").put("fgrender", "0xFFFFFFFF"))
+        }
+        items.put(JSONObject().put("widget", "custom").put("type", "date").put("style", 1)
+            .put("x", dateBounds.x).put("y", dateBounds.y).put("w", dateBounds.width).put("h", dateBounds.height)
+            .put("align", "center").put("font", "linedate").put("fontnum", 10).put("fgcolor", "0xFFFFFFFF").put("fgrender", "0xFFFFFFFF"))
+        val preview = renderOutputPreview(background, items, members, stacked = true)
+        members += IwfMember("preview_24bit.png", lz4Rgb565(preview, false))
+        val name = source.faceName.take(24)
+        val layout = JSONObject().put("version", 1).put("clouddialversion", 3).put("name", name).put("author", "Realme Watch Port")
+            .put("deviceId", "GTX10").put("compress", "LZ4").put("bkground", "background_24bit.png")
+            .put("preview", "preview_24bit.png").put("item", items)
+        members += IwfMember("iwf.json", layout.toString().toByteArray(StandardCharsets.UTF_8))
+        members += IwfMember("font.json", JSONObject().put("item", fonts).toString().toByteArray(StandardCharsets.UTF_8))
+        onProgress(80, ConversionStage.PACK_ARCHIVE)
+        val archive = buildArchive(1, members)
+        val packed = packFile(archive) { _, _ -> }
+        validateOutput(archive, packed)
+        onProgress(100, ConversionStage.COMPLETE)
+        return ConvertedFace(archive, packed, name, preview, listOf("time"), emptyList(), readEditableWidgets(layout))
+    }
+
+    /** Build an analog face from its own artwork and hand layers only. */
+    private fun convertAnalog(context: Context, source: HwtInfo, onProgress: (Int, ConversionStage) -> Unit): ConvertedFace {
+        val scale = min(TARGET_WIDTH.toFloat() / source.artwork.width, TARGET_HEIGHT.toFloat() / source.artwork.height)
+        val offsetX = (TARGET_WIDTH - source.artwork.width * scale) / 2f
+        val offsetY = (TARGET_HEIGHT - source.artwork.height * scale) / 2f
+        val background = renderFit(source.artwork, TARGET_WIDTH, TARGET_HEIGHT)
+        val members = ArrayList<IwfMember>()
+        members += IwfMember("background_24bit.png", lz4Rgb565(background, false))
+        val watch = JSONObject().put("widget", "watch").put("type", "time")
+            .put("x", 0).put("y", 0).put("w", TARGET_WIDTH).put("h", TARGET_HEIGHT).put("stepless_rotation", 1)
+        val ordered = source.hands.sortedBy { it.kind }
+        val roles = listOf("hour", "min", "sec")
+        val handFiles = listOf("hourhand_24bit.png", "minutehand_24bit.png", "secondhand_24bit.png")
+        ordered.take(3).forEachIndexed { index, hand ->
+            val bitmap = source.assets.firstOrNull { it.id == hand.assetId }?.bitmap ?: error("Missing HWT hand layer")
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            var left = bitmap.width; var top = bitmap.height; var right = -1; var bottom = -1
+            for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+                if ((pixels[y * bitmap.width + x] ushr 24) > 8) {
+                    left = min(left, x); top = min(top, y); right = max(right, x); bottom = max(bottom, y)
+                }
+            }
+            require(right >= left && bottom >= top) { "Empty HWT hand layer" }
+            val cropped = Bitmap.createBitmap(bitmap, left, top, right - left + 1, bottom - top + 1)
+            val scaled = Bitmap.createScaledBitmap(cropped, max(1, (cropped.width * scale).roundToInt()),
+                max(1, (cropped.height * scale).roundToInt()), true)
+            val role = roles[index]
+            val name = handFiles[index]
+            members += IwfMember(name, lz4Rgb565(scaled, true))
+            val pivotX = ((hand.pivotX - left) * scale).roundToInt()
+            val pivotY = ((hand.pivotY - top) * scale).roundToInt()
+            val localAnchorX = (hand.x + hand.pivotX).toFloat()
+            val localAnchorY = (hand.y + hand.pivotY).toFloat()
+            val centerX = source.artwork.width / 2f
+            val resolvedX = if (kotlin.math.abs(localAnchorX - centerX) <= source.artwork.width * 0.08f) localAnchorX else centerX
+            val anchorX = (offsetX + resolvedX * scale).roundToInt()
+            val anchorY = (offsetY + localAnchorY * scale).roundToInt()
+            watch.put(when (index) { 0 -> "hour"; 1 -> "min"; else -> "second" }, name)
+            watch.put("${role}centerx", pivotX).put("${role}centery", pivotY)
+            watch.put("${role}anchorx", anchorX).put("${role}anchory", anchorY)
+            if (index == 1) watch.put("minute", name).put("mincenterx", pivotX).put("mincentery", pivotY)
+                .put("minanchorx", anchorX).put("minanchory", anchorY)
+            if (scaled !== cropped) scaled.recycle()
+            if (cropped !== bitmap) cropped.recycle()
+        }
+        val name = source.faceName.trim().replace(Regex("[^\\p{L}\\p{N} _-]"), "").take(24).ifBlank { "HWT face" }
+        val items = JSONArray()
+        val fonts = JSONArray()
+        source.analogDate?.let { date ->
+            // The HWT date rectangle includes padding around the actual window.
+            val bounds = toTargetGeometry(date.x, date.y, date.width, date.height, scale, offsetX, offsetY)
+            val font = "analogdate"
+            for (digit in 0..9) {
+                val path = "gtx10/native-fonts/g43/${digit}_24bit.png"
+                val original: Bitmap = context.assets.open(path).use { BitmapFactory.decodeStream(it) } ?: error("Missing date font")
+                val pixels = IntArray(original.width * original.height)
+                original.getPixels(pixels, 0, original.width, 0, 0, original.width, original.height)
+                for (i in pixels.indices) {
+                    val color = pixels[i]
+                    pixels[i] = (color ushr 24) shl 24
+                }
+                val black = Bitmap.createBitmap(pixels, original.width, original.height, Bitmap.Config.ARGB_8888)
+                members += IwfMember("${font}_${digit}_24bit", lz4Rgb565(black, true))
+                black.recycle(); original.recycle()
+            }
+            fonts.put(JSONObject().put("name", font).put("bpp", 16).put("format", "png"))
+            // Match the small date aperture at the right edge of the dial.
+            val w = max(1, (40 * scale).roundToInt()); val h = max(1, (22 * scale).roundToInt())
+            val cx = bounds.x + bounds.width / 2; val cy = bounds.y + bounds.height / 2 + (6 * scale).roundToInt()
+            items.put(JSONObject().put("widget", "custom").put("type", "day").put("style", 0)
+                .put("x", cx - w / 2).put("y", cy - h / 2).put("w", w).put("h", h)
+                .put("align", "center").put("font", font).put("fontnum", 10)
+                .put("fgcolor", "0xFF000000").put("fgrender", "0xFF000000"))
+        }
+        items.put(watch)
+        val preview = renderOutputPreview(background, items, members, analog = true)
+        members += IwfMember("preview_24bit.png", lz4Rgb565(preview, false))
+        val layout = JSONObject().put("version", 1).put("clouddialversion", 3).put("name", name)
+            .put("author", "Realme Watch Port").put("deviceId", "GTX10").put("compress", "LZ4")
+            .put("bkground", "background_24bit.png").put("preview", "preview_24bit.png")
+            .put("bluetooth", false).put("disturb", false).put("battery", false).put("item", items)
+        members += IwfMember("iwf.json", layout.toString().toByteArray(StandardCharsets.UTF_8))
+        members += IwfMember("font.json", JSONObject().put("item", fonts).toString().toByteArray(StandardCharsets.UTF_8))
+        onProgress(80, ConversionStage.PACK_ARCHIVE)
+        val archive = buildArchive(1, members)
+        val packed = packFile(archive) { _, _ -> }
+        validateOutput(archive, packed)
+        onProgress(100, ConversionStage.COMPLETE)
+        return ConvertedFace(archive, packed, name, preview, listOf("analog time"), source.warnings, emptyList())
     }
 
     private data class SelectedFonts(
@@ -904,7 +1056,7 @@ internal object IwfConverter {
     }
 
     /** Renders a representative watch screen from the generated IWF layers and bitmap fonts. */
-    private fun renderOutputPreview(background: Bitmap, items: JSONArray, members: List<IwfMember>): Bitmap {
+    private fun renderOutputPreview(background: Bitmap, items: JSONArray, members: List<IwfMember>, analog: Boolean = false, stacked: Boolean = false): Bitmap {
         val face = Bitmap.createBitmap(background.width, background.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(face)
         canvas.drawColor(Color.BLACK)
@@ -920,9 +1072,10 @@ internal object IwfConverter {
             return bitmap
         }
 
+        val stackedFace = stacked || (0 until items.length()).any { items.optJSONObject(it)?.optString("font") == "linedate" }
         val samples = mapOf(
-            "hour" to listOf("0", "9"), "min" to listOf("3", "0"), "second" to listOf("0", "0"),
-            "day" to listOf("0", "5"), "date" to listOf("0", "5"), "month" to listOf("en_sept"),
+            "hour" to (if (stackedFace) listOf("1", "0") else listOf("0", "9")), "min" to (if (stackedFace) listOf("0", "8") else listOf("3", "0")), "second" to listOf("0", "0"),
+            "day" to (if (analog) listOf("2", "6") else listOf("0", "5")), "date" to listOf("0", "5"), "month" to listOf("en_sept"),
             "week" to listOf("en_tue"), "apm" to listOf("en_am"), "heartrate" to listOf("7", "2"),
             "step" to listOf("1", "2", "3", "4", "5"), "calorie" to listOf("3", "2", "8"),
             "battery" to listOf("1", "0", "0")
@@ -972,6 +1125,21 @@ internal object IwfConverter {
                     }
                 }
                 "time" -> {
+                    if (item.optString("widget") == "watch") {
+                        val hands = listOf(Triple("hour", "hour", 285f), Triple("min", "min", 180f), Triple("second", "sec", 0f))
+                        for ((key, prefix, angle) in hands) {
+                            val filename = item.optString(key).ifBlank { if (key == "min") item.optString("minute") else "" }
+                            val hand = memberMap[filename]?.bytes?.let { runCatching { decodeRawPicture(it) }.getOrNull() } ?: continue
+                            val px = item.optInt("${prefix}anchorx").toFloat()
+                            val py = item.optInt("${prefix}anchory").toFloat()
+                            canvas.save()
+                            canvas.rotate(angle, px, py)
+                            canvas.drawBitmap(hand, px - item.optInt("${prefix}centerx"), py - item.optInt("${prefix}centery"), paint)
+                            canvas.restore()
+                            hand.recycle()
+                        }
+                        continue
+                    }
                     val box = android.graphics.RectF(
                         item.optInt("x", 0).toFloat(), item.optInt("y", 0).toFloat(),
                         (item.optInt("x", 0) + item.optInt("w", 0)).toFloat(),
@@ -990,6 +1158,16 @@ internal object IwfConverter {
                     canvas.drawCircle(mid, box.centerY() - dotRadius * 2f, dotRadius, paint)
                     canvas.drawCircle(mid, box.centerY() + dotRadius * 2f, dotRadius, paint)
                 }
+                "date" -> if (stackedFace && item.optString("font") == "linedate") {
+                    // The date style uses day/month, with a slash between the two values.
+                    val x = item.optInt("x"); val y = item.optInt("y")
+                    val w = item.optInt("w"); val h = item.optInt("h")
+                    val left = JSONObject(item.toString()).put("x", x).put("w", w * 45 / 100)
+                    val right = JSONObject(item.toString()).put("x", x + w * 55 / 100).put("w", w * 45 / 100)
+                    drawGlyphs(left, listOf("1", "8")); drawGlyphs(right, listOf("1", "0"))
+                    paint.color = Color.WHITE; paint.strokeWidth = 1.5f
+                    canvas.drawLine(x + w * .53f, y + h * .22f, x + w * .47f, y + h * .78f, paint)
+                } else samples[type]?.let { drawGlyphs(item, it) }
                 "redpoint" -> {
                     val dot = glyph(item.optString("font"), "0")
                     if (dot != null) drawGlyphs(item, listOf("0"))
@@ -1365,7 +1543,7 @@ internal object IwfConverter {
     /** Validate the generated face before exposing it to the user. */
     private fun validateOutput(archive: ByteArray, packed: ByteArray) {
         val (version, members) = parseArchive(archive)
-        require(version == 1 && members.size >= 55) { "Generated IWF archive header is invalid" }
+        require(version == 1 && members.isNotEmpty()) { "Generated IWF archive header is invalid" }
         val memberMap = members.associateBy { it.name }
         val layoutBytes = memberMap["iwf.json"]?.bytes ?: error("Generated IWF has no iwf.json")
         val fontBytes = memberMap["font.json"]?.bytes ?: error("Generated IWF has no font.json")
@@ -1404,7 +1582,8 @@ internal object IwfConverter {
             }
         }
         val required = setOf("heartrate", "weather", "step", "calorie", "battery")
-        require(liveTypes.containsAll(required)) { "Generated IWF is missing live health or weather widgets" }
+        val analog = (0 until items.length()).any { items.getJSONObject(it).optString("widget") == "watch" }
+        if (!analog && !(liveTypes == setOf("hour", "min", "date"))) require(liveTypes.containsAll(required)) { "Generated IWF is missing live health or weather widgets" }
         require("time" in liveTypes || ("hour" in liveTypes && "min" in liveTypes)) {
             "Generated IWF is missing a live time widget"
         }

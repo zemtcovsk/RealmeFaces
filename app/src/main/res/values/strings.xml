@@ -1,4 +1,8 @@
 <resources>
+    <string name="catalog_favorites">Favorites</string>
+    <string name="catalog_sort_name">By name</string>
+    <string name="catalog_sort_default">Default order</string>
+    <string name="transfer_channel">Watch face transfer</string>
     <string name="app_name">Realme Faces</string>
     <string name="target_watch">Realme Watch 5</string>
     <string name="pick_face">Choose HWT watch face</string>
@@ -13,10 +17,18 @@
     <string name="tab_device">Device</string>
     <string name="tab_porting">Porting</string>
     <string name="tab_install">Install</string>
-    <string name="bluetooth_help">Allow Nearby devices on Android 12 and newer. On Android 11 and older, grant Location and turn Location on. Disconnect the watch from Realme Link or Gadgetbridge before connecting here.</string>
+    <string name="bluetooth_help">Allow Nearby devices on Android 12 and newer. On Android 11 and older, grant Location and turn Location on. Do not remove the Bluetooth pairing in Android settings.</string>
     <string name="open_app_settings">Open app permissions</string>
     <string name="location_disabled">Turn on phone Location to scan for Bluetooth devices.</string>
-    <string name="error_gatt_status">The phone could not complete the watch connection (GATT %1$d). Disconnect the watch from other apps and try again.</string>
+    <string name="error_gatt_status">The phone could not complete the watch connection (GATT %1$d). Another app, such as Realme Link, may be holding the watch.</string>
+    <string name="realme_link_help_title">The watch may be busy in Realme Link</string>
+    <string name="realme_link_help_body">To connect the watch to Realme Faces, remove it from the official Realme Link device list. If Link keeps a BLE connection open, force-stop the app. Open Realme Link again to resume syncing.</string>
+    <string name="realme_link_open_settings">Open Realme Link settings</string>
+    <string name="realme_link_retry">Retry connection</string>
+    <string name="realme_link_resume_prompt">Face installed. Return to Realme Link to resume syncing.</string>
+    <string name="realme_link_open_button">Open Realme Link</string>
+    <string name="realme_link_settings_failed">Could not open Realme Link settings.</string>
+    <string name="realme_link_open_failed">Could not open Realme Link.</string>
     <string name="choose_face_for_install">Choose a ready IWF face or port an HWT file first.</string>
     <string name="pick_existing_iwf">Choose ready .iwf or .iwf.lz</string>
     <string name="pick_another_iwf">Choose another file</string>
@@ -62,8 +74,10 @@
     <string name="error_not_gtx10">This device does not expose a supported watch-face transfer service.</string>
     <string name="error_notifications_failed">Could not enable watch notifications.</string>
     <string name="error_write_failed">Bluetooth transfer failed while sending data.</string>
-    <string name="error_auth_challenge">The watch sent an invalid pairing challenge.</string>
-    <string name="error_auth_rejected">The watch rejected pairing. Disconnect it from another phone app and try again.</string>
+    <string name="error_auth_challenge">The watch sent a pairing request in an unsupported format.</string>
+    <string name="error_s5_pairing_format">Realme Watch S5 replied with a different pairing format. Compatibility with Realme Faces is not confirmed yet.</string>
+    <string name="error_auth_rejected">The watch rejected pairing. Another app may be using its connection; try pausing Realme Link and connect again.</string>
+    <string name="error_bind_timeout">The watch did not answer the VeryFit pairing request. Realme Link may still own the watch connection.</string>
     <string name="error_watch_not_ready">Connect and initialize the watch before installing.</string>
     <string name="error_connect_first">Connect the watch before installing this face.</string>
     <string name="error_install_in_progress">A watch face transfer is already running.</string>
@@ -116,7 +130,7 @@
     <string name="error_bad_hwt">This file does not contain a readable Huawei .hwt watch face.</string>
     <string name="saved">Saved to Downloads</string>
     <string name="language">Interface language follows Android system language (Russian / English).</string>
-    <string name="store_brand">Watch Faces for Realme Watch 5</string>
+    <string name="store_brand">Watch Faces for Realme Watch 5/S5</string>
     <string name="store_subtitle">Choose and install a watch face</string>
     <string name="store_format_badge">Realme Watch 5</string>
     <string name="store_tab">Catalog</string>
@@ -134,6 +148,8 @@
     <string name="device_heading">Connect your watch</string>
     <string name="device_connected_heading">Watch connected</string>
     <string name="device_description">Find and connect to Realme Watch 5 over Bluetooth LE.</string>
+    <string name="connection_notice_title">Before connecting 5/S5</string>
+    <string name="connection_notice_body">Unpair the watch in the official Realme Link app before connecting. If it keeps the Bluetooth connection open, stop the app. Use Gadgetbridge or Realme Connect to work with the watch. S5 connections are currently unstable and still being tested. Do not remove the Bluetooth pairing in Android settings.</string>
     <string name="connected_badge">Device connected</string>
     <string name="disconnected_badge">Device not connected</string>
     <string name="install_ready">Face file checked and ready to send.</string>
@@ -212,7 +228,7 @@
     <string name="diagnostics_share_failed">Could not prepare the log file for sharing.</string>
     <string name="settings_close">Close</string>
     <string name="app_version_label">App version</string>
-    <string name="app_version">1.0.1</string>
+    <string name="app_version">1.0.3</string>
     <string name="app_developer_label">Developer</string>
     <string name="app_developer">Aleksandr Zemtsovsky</string>
     <string name="license_agreement_text">Realme Faces is free and open-source software distributed under the MIT License. You may use, copy, modify and distribute the software provided that the copyright notice and license text are included. The software is provided “as is”, without warranty. The complete MIT License is included as LICENSE in the source project.</string>
@@ -221,6 +237,17 @@
     <string name="watch_bt_version">BT connection</string>
     <string name="watch_bt_protocol">Bluetooth LE / GTX10</string>
     <string name="watch_number">Device number</string>
+    <string name="face_a36atime">Classic Gold</string>
+    <string name="face_a36rak">Golden Scale</string>
+    <string name="face_a36steelw">Brushed Steel</string>
+    <string name="face_a36_description">Analog watch face</string>
+    <string name="select_watch_model">Choose a watch</string>
+    <string name="face_white_hand">White Hand</string>
+    <string name="face_red_neon">Red Neon</string>
+    <string name="face_minimal">Minimal</string>
+    <string name="face_white_hand_desc">Analog dial with white hands and a red second hand.</string>
+    <string name="face_red_neon_desc">Red Nixie-style digits in two rows.</string>
+    <string name="face_minimal_desc">Minimal digital time, date and weekdays.</string>
 </resources>
 
 

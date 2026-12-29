@@ -18,6 +18,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -73,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +124,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+private const val REALME_LINK_PACKAGE = "com.realme.link"
 private val BrandYellow = Color(0xFFFFD400)
 private val PageYellow = Color(0xFFFFF8D9)
 private val Ink = Color(0xFF161616)
@@ -127,7 +145,8 @@ private data class StoreFace(
     val description: Int,
     val badge: Int,
     val variants: List<FaceVariant>,
-    val type: WatchFaceType
+    val type: WatchFaceType,
+    val roundShell: Boolean = false
 )
 
 private data class ReadyIwfFile(
@@ -155,6 +174,16 @@ private fun iwfDisplayTitle(fileName: String): String {
 }
 
 private val storeFaces = listOf(
+    StoreFace("clock50013_s5", R.string.face_clock50013_name, R.string.face_clock50013_description, R.string.badge_ported, listOf(
+        englishFace("clock50013.iwf", "clock50013.png"),
+        FaceVariant("ru", R.string.language_russian, "clock50013_ru.iwf", "clock50013_ru.png")
+    ), WatchFaceType.ANALOG, true),
+    StoreFace("white_hand", R.string.face_white_hand, R.string.face_white_hand_desc, R.string.badge_ported, listOf(englishFace("white_hand.iwf", "white_hand.png")), WatchFaceType.ANALOG),
+    StoreFace("red_neon", R.string.face_red_neon, R.string.face_red_neon_desc, R.string.badge_ported, listOf(englishFace("red_neon.iwf", "red_neon.png")), WatchFaceType.DIGITAL),
+    StoreFace("minimal", R.string.face_minimal, R.string.face_minimal_desc, R.string.badge_ported, listOf(FaceVariant("ru", R.string.language_russian, "minimal.iwf", "minimal.png")), WatchFaceType.DIGITAL),
+    StoreFace("a36atime", R.string.face_a36atime, R.string.face_a36_description, R.string.badge_ported, listOf(englishFace("a36atime.iwf", "a36atime.png")), WatchFaceType.ANALOG, true),
+    StoreFace("a36rak", R.string.face_a36rak, R.string.face_a36_description, R.string.badge_ported, listOf(englishFace("a36rak.iwf", "a36rak.png")), WatchFaceType.ANALOG, true),
+    StoreFace("a36steelw", R.string.face_a36steelw, R.string.face_a36_description, R.string.badge_ported, listOf(englishFace("a36steelw.iwf", "a36steelw.png")), WatchFaceType.ANALOG, true),
     StoreFace("ww102", R.string.face_ww102_name, R.string.face_ww102_description, R.string.badge_ported, listOf(FaceVariant("ru", R.string.language_russian, "ww102_ru.iwf", "ww102_ru.png")), WatchFaceType.EXTENDED),
     StoreFace("sdwlsn", R.string.face_sdwlsn_name, R.string.face_sdwlsn_description, R.string.badge_ported, listOf(FaceVariant("ru", R.string.language_russian, "sdwlsn445_ru.iwf", "sdwlsn445_ru.png")), WatchFaceType.EXTENDED),
     StoreFace("clock50013", R.string.face_clock50013_name, R.string.face_clock50013_description, R.string.badge_ported, listOf(
@@ -224,6 +253,21 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = true
         }
         setContent { WatchfacesApp() }
+        if (savedInstanceState == null) {
+            val root = findViewById<android.view.ViewGroup>(android.R.id.content)
+            val splash = android.widget.ImageView(this).apply {
+                setImageResource(R.drawable.winter_full_splash)
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(android.graphics.Color.WHITE)
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                isClickable = true
+            }
+            root.addView(splash, android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT))
+            splash.postDelayed({
+                splash.animate().alpha(0f).setDuration(180).withEndAction { root.removeView(splash) }.start()
+            }, 850)
+        }
     }
 }
 
@@ -232,9 +276,18 @@ class MainActivity : ComponentActivity() {
 private fun WatchfacesApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val ble = remember(context) { VeryFitBleClient(context) }
-    DisposableEffect(ble) { onDispose { ble.close() } }
+    val ble = remember(context) { TransferSession.client(context.applicationContext) }
+    DisposableEffect(ble) { onDispose { if (!ble.installing.value) ble.close() } }
     val uploadActive = ble.installing.value
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    androidx.compose.runtime.LaunchedEffect(uploadActive) {
+        if (uploadActive && Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !context.getSharedPreferences("transfer_notice", Context.MODE_PRIVATE).getBoolean("asked", false)) {
+            context.getSharedPreferences("transfer_notice", Context.MODE_PRIVATE).edit().putBoolean("asked", true).apply()
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     DisposableEffect(uploadActive) {
         val window = (context as? MainActivity)?.window
         if (uploadActive) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -242,9 +295,9 @@ private fun WatchfacesApp() {
         onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var selectedFaceId by remember { mutableStateOf<String?>(null) }
-    var selectedFaceLanguage by remember { mutableStateOf<String?>(null) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedFaceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedFaceLanguage by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedIwfFile by remember { mutableStateOf<ReadyIwfFile?>(null) }
     var readingIwfFile by remember { mutableStateOf(false) }
     var iwfFileError by remember { mutableStateOf<String?>(null) }
@@ -253,10 +306,15 @@ private fun WatchfacesApp() {
     var faceQuery by remember { mutableStateOf("") }
     var faceTypeFilter by remember { mutableStateOf<WatchFaceType?>(null) }
     var faceLanguageFilter by remember { mutableStateOf<String?>(null) }
+    val catalogPrefs = context.getSharedPreferences("catalog", Context.MODE_PRIVATE)
+    var favorites by remember { mutableStateOf(catalogPrefs.getStringSet("favorites", emptySet())!!.toSet()) }
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    var sortByName by rememberSaveable { mutableStateOf(false) }
     var showFaceFilters by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showLicense by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var realmeLinkPausedForInstall by rememberSaveable { mutableStateOf(false) }
     var diagnosticsEnabled by remember { mutableStateOf(AppDiagnostics.isEnabled(context)) }
     var diagnosticsHasFile by remember { mutableStateOf(AppDiagnostics.hasLog(context)) }
     var diagnosticsMessage by remember { mutableStateOf<String?>(null) }
@@ -284,6 +342,7 @@ private fun WatchfacesApp() {
             else enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
         } else ble.reportError(context.getString(R.string.error_bluetooth_permission))
     }
+    val realmeLinkSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
 
     fun setDiagnosticsEnabled(enabled: Boolean) {
         AppDiagnostics.setEnabled(context, enabled)
@@ -377,8 +436,41 @@ private fun WatchfacesApp() {
         else enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
     }
 
+    fun openRealmeLinkSettings() {
+        AppDiagnostics.info(context, "Realme Link", "Opening system app details to let the user pause Realme Link")
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", REALME_LINK_PACKAGE, null)
+        }
+        try {
+            realmeLinkSettingsLauncher.launch(intent)
+        } catch (error: Exception) {
+            AppDiagnostics.error(context, "Realme Link", "Could not open Realme Link app details", error)
+            message = context.getString(R.string.realme_link_settings_failed)
+        }
+    }
+
+    fun retryWatchAfterPausingLink() {
+        realmeLinkPausedForInstall = true
+        ble.error.value = null
+        if (!ble.retryLastConnection()) beginWatchScan()
+    }
+
+    fun reopenRealmeLink() {
+        ble.disconnect()
+        realmeLinkPausedForInstall = false
+        try {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(REALME_LINK_PACKAGE)
+            if (launchIntent != null) context.startActivity(launchIntent)
+            else openRealmeLinkSettings()
+        } catch (error: Exception) {
+            AppDiagnostics.error(context, "Realme Link", "Could not reopen Realme Link", error)
+            message = context.getString(R.string.realme_link_open_failed)
+        }
+    }
+
     fun installFace(face: StoreFace, variant: FaceVariant) {
         message = null
+        AppDiagnostics.info(context, "Face Install", "Install action requested: face=${face.id} language=${variant.languageCode}")
         if (!ble.connected.value) {
             message = context.getString(R.string.connect_to_install)
             selectedTab = 1
@@ -394,6 +486,7 @@ private fun WatchfacesApp() {
                     val source = context.assets.open("faces/${variant.iwfAsset}").use { it.readBytes() }
                     IwfConverter.prepareForInstall(source)
                 }
+                AppDiagnostics.info(context, "Face Install", "Prepared catalog face: iwfBytes=${prepared.iwf.size} packedBytes=${prepared.packed.size}")
                 // Catalog faces keep the pre-file-picker transfer behavior.
                 ble.installBuiltIn(prepared.iwf, prepared.packed, context.getString(face.title))
             } catch (error: Exception) {
@@ -506,83 +599,32 @@ private fun WatchfacesApp() {
                     modifier = Modifier.fillMaxWidth().background(PageYellow),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    if (uploadActive || installingSelected) {
-                        Card(
-                            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = CardWhite),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = if (uploadActive) ble.status.value else stringResource(R.string.reading_iwf),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Ink,
-                                    maxLines = 1
-                                )
-                                if (uploadActive) {
-                                    LinearProgressIndicator(
-                                        progress = ble.progress.intValue / 100f,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        color = BrandYellow,
-                                        trackColor = Color(0xFFECE4C7)
-                                    )
-                                } else {
-                                    LinearProgressIndicator(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        color = BrandYellow,
-                                        trackColor = Color(0xFFECE4C7)
-                                    )
-                                }
-                            }
-                        }
-                    }
                     Box(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        NavigationBar(
-                            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp))
-                                .border(1.dp, Color(0xFFE6D78D), RoundedCornerShape(28.dp)),
-                            containerColor = CardWhite,
-                            tonalElevation = 4.dp
+                        Surface(
+                            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                            shape = RoundedCornerShape(24.dp), color = CardWhite,
+                            border = BorderStroke(1.dp, Color(0xFFE6D78D)), tonalElevation = 2.dp
                         ) {
-                            NavigationBarItem(
-                                selected = selectedTab == 1,
-                                onClick = { selectedTab = 1; selectedFaceId = null; selectedFaceLanguage = null; message = null },
-                                icon = { StoreTabIcon(isDevice = true, selected = selectedTab == 1) },
-                                label = { Text(stringResource(R.string.device_tab)) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Ink, selectedTextColor = Ink, indicatorColor = BrandYellow,
-                                    unselectedIconColor = MutedInk, unselectedTextColor = MutedInk
-                                )
-                            )
-                            NavigationBarItem(
-                                selected = selectedTab == 0,
-                                onClick = { selectedTab = 0; selectedFaceId = null; selectedFaceLanguage = null; message = null },
-                                icon = { StoreTabIcon(isDevice = false, selected = selectedTab == 0) },
-                                label = { Text(stringResource(R.string.store_tab)) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Ink, selectedTextColor = Ink, indicatorColor = BrandYellow,
-                                    unselectedIconColor = MutedInk, unselectedTextColor = MutedInk
-                                )
-                            )
-                            NavigationBarItem(
-                                selected = selectedTab == 2,
-                                onClick = { selectedTab = 2; selectedFaceId = null; selectedFaceLanguage = null; message = null },
-                                icon = { InstallTabIcon(selected = selectedTab == 2) },
-                                label = { Text(stringResource(R.string.install_tab)) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Ink, selectedTextColor = Ink, indicatorColor = BrandYellow,
-                                    unselectedIconColor = MutedInk, unselectedTextColor = MutedInk
-                                )
-                            )
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp)) {
+                                CompactBarItem(selectedTab == 1, Modifier.weight(1f),
+                                    icon = { StoreTabIcon(isDevice = true, selected = selectedTab == 1) },
+                                    label = stringResource(R.string.device_tab),
+                                    onClick = { showSettings = false; selectedTab = 1; selectedFaceId = null; selectedFaceLanguage = null; message = null })
+                                CompactBarItem(selectedTab == 0, Modifier.weight(1f),
+                                    icon = { StoreTabIcon(isDevice = false, selected = selectedTab == 0) },
+                                    label = stringResource(R.string.store_tab), onClick = {
+                                        if (selectedTab == 0 || showSettings) { selectedFaceId = null; selectedFaceLanguage = null }
+                                        showSettings = false
+                                        selectedTab = 0; message = null
+                                    })
+                                CompactBarItem(selectedTab == 2, Modifier.weight(1f),
+                                    icon = { InstallTabIcon(selected = selectedTab == 2) },
+                                    label = stringResource(R.string.install_tab),
+                                    onClick = { showSettings = false; selectedTab = 2; selectedFaceId = null; selectedFaceLanguage = null; message = null })
+                            }
                         }
                     }
                 }
@@ -594,6 +636,9 @@ private fun WatchfacesApp() {
                     .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (realmeLinkPausedForInstall && ble.uploadSucceeded.value) {
+                    RealmeLinkResumeCard(onOpenRealmeLink = ::reopenRealmeLink)
+                }
                 if (showSettings) {
                     SettingsPage(
                         diagnosticsEnabled = diagnosticsEnabled,
@@ -608,6 +653,8 @@ private fun WatchfacesApp() {
                     DevicePage(
                         ble = ble,
                         onConnect = ::beginWatchScan,
+                        onOpenRealmeLinkSettings = ::openRealmeLinkSettings,
+                        onRetryConnection = ::retryWatchAfterPausingLink,
                         onSettings = {
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                 data = Uri.fromParts("package", context.packageName, null)
@@ -632,11 +679,20 @@ private fun WatchfacesApp() {
                             // User-selected files use the explicit finalize + apply route.
                             ble.installSelectedFile(file.prepared.iwf, file.prepared.packed, file.title, file.name)
                         },
-                        onOpenDevice = { selectedTab = 1; selectedFaceId = null; selectedFaceLanguage = null }
+                        onOpenDevice = { selectedTab = 1 }
                     )
                 } else if (selectedFace == null) {
                     StoreLanding(
                         ble = ble,
+                        favorites = favorites,
+                        favoritesOnly = favoritesOnly,
+                        sortByName = sortByName,
+                        onFavoritesOnly = { favoritesOnly = !favoritesOnly },
+                        onSort = { sortByName = !sortByName },
+                        onFavorite = { id ->
+                            favorites = if (id in favorites) favorites - id else favorites + id
+                            catalogPrefs.edit().putStringSet("favorites", favorites).apply()
+                        },
                         message = message,
                         query = faceQuery,
                         typeFilter = faceTypeFilter,
@@ -655,7 +711,7 @@ private fun WatchfacesApp() {
                         message = message,
                         onInstall = { installFace(selectedFace, requireNotNull(selectedVariant)) },
                         onLanguageSelected = { selectedFaceLanguage = it },
-                        onOpenDevice = { selectedTab = 1; selectedFaceId = null; selectedFaceLanguage = null }
+                        onOpenDevice = { selectedTab = 1 }
                     )
                 }
             }
@@ -757,7 +813,7 @@ private fun SettingsPage(
                     onClick = onShareDiagnostics,
                     enabled = diagnosticsHasFile,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink)
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
                 ) {
                     Text(
                         stringResource(R.string.diagnostics_share_button),
@@ -811,6 +867,12 @@ private fun SettingsOption(title: String, subtitle: String, onClick: () -> Unit)
 @Composable
 private fun StoreLanding(
     ble: VeryFitBleClient,
+    favorites: Set<String>,
+    favoritesOnly: Boolean,
+    sortByName: Boolean,
+    onFavoritesOnly: () -> Unit,
+    onSort: () -> Unit,
+    onFavorite: (String) -> Unit,
     message: String?,
     query: String,
     typeFilter: WatchFaceType?,
@@ -820,6 +882,7 @@ private fun StoreLanding(
     onOpenDevice: () -> Unit,
     onOpenFace: (StoreFace, String?) -> Unit
 ) {
+    var selectedRound by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val matchingFaces = storeFaces.filter { face ->
         val matchesQuery = query.isBlank() || context.getString(face.title).contains(query, ignoreCase = true) ||
@@ -828,8 +891,8 @@ private fun StoreLanding(
             context.getString(face.type.label).contains(query, ignoreCase = true)
         val matchesType = typeFilter == null || face.type == typeFilter
         val matchesLanguage = languageFilter == null || face.variants.any { it.languageCode == languageFilter }
-        matchesQuery && matchesType && matchesLanguage
-    }
+        matchesQuery && matchesType && matchesLanguage && (!favoritesOnly || face.id in favorites)
+    }.let { if (sortByName) it.sortedBy { face -> context.getString(face.title) } else it }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -837,14 +900,12 @@ private fun StoreLanding(
             colors = CardDefaults.cardColors(containerColor = BrandYellow)
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.store_heading), fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text(stringResource(R.string.available_faces, storeFaces.size), fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold, color = Ink)
                 Text(stringResource(R.string.store_description), style = MaterialTheme.typography.bodyMedium, color = Ink)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(shape = CircleShape, color = CardWhite.copy(alpha = 0.85f)) {
-                        Text(stringResource(R.string.available_faces, matchingFaces.size), modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp), fontWeight = FontWeight.SemiBold, color = Ink)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.store_format_badge), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = Ink)
+                Text(stringResource(R.string.select_watch_model), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = Ink)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChoice("Realme Watch 5", !selectedRound, Modifier.weight(1f)) { selectedRound = false }
+                    FilterChoice("Realme Watch S5", selectedRound, Modifier.weight(1f)) { selectedRound = true }
                 }
             }
         }
@@ -873,7 +934,11 @@ private fun StoreLanding(
                 }
             }
         }
-        if (matchingFaces.isEmpty()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChoice(stringResource(R.string.catalog_favorites), favoritesOnly, Modifier.weight(1f), onFavoritesOnly)
+            FilterChoice(stringResource(if (sortByName) R.string.catalog_sort_name else R.string.catalog_sort_default), sortByName, Modifier.weight(1f), onSort)
+        }
+        if (matchingFaces.none { it.roundShell == selectedRound }) {
             Text(
                 stringResource(R.string.no_faces_found),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
@@ -881,24 +946,36 @@ private fun StoreLanding(
                 color = MutedInk
             )
         } else {
-            val visibleTypes = typeFilter?.let(::listOf) ?: WatchFaceType.values().toList()
-            visibleTypes.forEach { type ->
-                val groupFaces = matchingFaces.filter { it.type == type }
-                if (groupFaces.isNotEmpty()) {
-                    Text(stringResource(type.label), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Ink)
-                    groupFaces.chunked(2).forEach { rowFaces ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            rowFaces.forEach { face ->
-                                StoreFaceCard(
-                                    face = face,
-                                    preferredLanguage = languageFilter,
-                                    modifier = Modifier.weight(1f),
-                                    onOpen = { onOpenFace(face, languageFilter) }
-                                )
+            // Separate watch models before grouping by face type.
+            listOf(selectedRound).forEach { round ->
+                val modelFaces = matchingFaces.filter { it.roundShell == round }
+                if (modelFaces.isNotEmpty()) {
+                    Surface(shape = RoundedCornerShape(16.dp), color = BrandYellow, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (round) "Realme Watch S5" else "Realme Watch 5", modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge, color = Ink)
+                    }
+                val visibleTypes = typeFilter?.let(::listOf) ?: WatchFaceType.values().toList()
+                visibleTypes.forEach { type ->
+                    val groupFaces = modelFaces.filter { it.type == type }
+                    if (groupFaces.isNotEmpty()) {
+                        Text(stringResource(type.label), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Ink)
+                        groupFaces.chunked(2).forEach { rowFaces ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                rowFaces.forEach { face ->
+                                    StoreFaceCard(
+                                        face = face,
+                                        favorite = face.id in favorites,
+                                        onFavorite = { onFavorite(face.id) },
+                                        preferredLanguage = languageFilter,
+                                        modifier = Modifier.weight(1f),
+                                        onOpen = { onOpenFace(face, languageFilter) }
+                                    )
+                                }
+                                if (rowFaces.size == 1) Spacer(Modifier.weight(1f))
                             }
-                            if (rowFaces.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
+                }
                 }
             }
         }
@@ -906,12 +983,17 @@ private fun StoreLanding(
 }
 
 @Composable
-private fun StoreFaceCard(face: StoreFace, preferredLanguage: String?, modifier: Modifier = Modifier, onOpen: () -> Unit) {
+private fun StoreFaceCard(face: StoreFace, preferredLanguage: String?, favorite: Boolean, onFavorite: () -> Unit, modifier: Modifier = Modifier, onOpen: () -> Unit) {
     val context = LocalContext.current
     val deviceLanguage = context.resources.configuration.locales[0]?.language ?: "en"
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val cardScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f, animationSpec = tween(140), label = "cardPress"
+    )
     val previewVariant = face.variants.firstOrNull { it.languageCode == (preferredLanguage ?: deviceLanguage) } ?: face.variants.first()
     Card(
-        modifier = modifier.clickable(onClick = onOpen),
+        modifier = modifier.graphicsLayer { scaleX = cardScale; scaleY = cardScale }.clickable(interactionSource = interaction, indication = null, onClick = onOpen),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = BrandYellow),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -923,11 +1005,13 @@ private fun StoreFaceCard(face: StoreFace, preferredLanguage: String?, modifier:
             ) {
                 WatchFaceMockup(
                     coverAsset = previewVariant.coverAsset,
+                    roundShell = face.roundShell,
                     contentDescription = stringResource(face.title),
                     modifier = Modifier.height(122.dp)
                 )
+                Text(if (favorite) "★" else "☆", modifier = Modifier.align(Alignment.TopEnd).clickable(onClick = onFavorite).padding(8.dp), color = Ink, fontSize = 22.sp)
             }
-            Text(stringResource(face.title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, lineHeight = 18.sp, color = Ink, maxLines = 1)
+            Text(stringResource(face.title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, lineHeight = 20.sp, color = Ink, maxLines = 2)
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Surface(shape = RoundedCornerShape(30.dp), color = Color.White) {
                     Text(stringResource(face.badge), modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = Ink, maxLines = 1)
@@ -946,7 +1030,8 @@ private fun WatchFaceMockup(
     coverAsset: String?,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    previewBitmap: Bitmap? = null
+    previewBitmap: Bitmap? = null,
+    roundShell: Boolean = false
 ) {
     val context = LocalContext.current
     val cover = remember(coverAsset, previewBitmap) {
@@ -954,14 +1039,29 @@ private fun WatchFaceMockup(
             runCatching { context.assets.open("faces/$asset").use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull()
         }
     }
-    val shell = remember {
-        runCatching { context.assets.open("watch_shell.png").use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull()
+    val shell = remember(roundShell) {
+        runCatching { context.assets.open(if (roundShell) "watch_shell_s5.png" else "watch_shell.png").use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull()
     }
-    Box(modifier.aspectRatio(236f / 384f), contentAlignment = Alignment.Center) {
+    Box(modifier.aspectRatio(if (roundShell) 317f / 500f else 236f / 384f), contentAlignment = Alignment.Center) {
         if (shell != null) {
             Image(shell, contentDescription = contentDescription, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
         }
         Canvas(Modifier.fillMaxSize()) {
+            if (roundShell) {
+                val sx = size.width / 317f
+                val sy = size.height / 500f
+                val left = 34f * sx
+                val top = 137f * sy
+                val diameterX = 232f * sx
+                val diameterY = 232f * sy
+                val screen = Path().apply { addOval(androidx.compose.ui.geometry.Rect(left, top, left + diameterX, top + diameterY)) }
+                clipPath(screen) {
+                    drawRect(Color.Black)
+                    if (cover != null) drawImage(cover, dstOffset = IntOffset(left.toInt(), top.toInt()),
+                        dstSize = IntSize(diameterX.toInt(), diameterY.toInt()), filterQuality = FilterQuality.High)
+                }
+                return@Canvas
+            }
             val sx = size.width / 236f
             val sy = size.height / 384f
             val screen = Path().apply {
@@ -1060,7 +1160,7 @@ private fun WatchFaceFiltersDialog(
         confirmButton = {
             Button(
                 onClick = { onApply(draftType, draftLanguage) },
-                colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink)
+                colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
             ) { Text(stringResource(R.string.filter_apply), fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
@@ -1087,11 +1187,26 @@ private fun FilterChoice(label: String, selected: Boolean, modifier: Modifier = 
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = Ink,
-            maxLines = 1
+            maxLines = 2
         )
     }
 }
 
+@Composable
+private fun InstallButtonLabel(label: String, progress: Int?) {
+    val fill by animateFloatAsState(
+        targetValue = (progress ?: 0).coerceIn(0, 100) / 100f,
+        animationSpec = tween(280), label = "installProgress"
+    )
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().drawBehind {
+        if (progress != null) drawRect(
+            color = Color(0xFFFFB900),
+            size = Size(size.width * fill, size.height)
+        )
+    }.padding(vertical = 3.dp)) {
+        Text(label, fontWeight = FontWeight.Bold, color = Ink, textAlign = TextAlign.Center)
+    }
+}
 @Composable
 private fun FaceDetails(
     face: StoreFace,
@@ -1113,11 +1228,18 @@ private fun FaceDetails(
                 Modifier.fillMaxWidth().height(250.dp).clip(RoundedCornerShape(22.dp)).background(Color.White),
                 contentAlignment = Alignment.Center
             ) {
+                AnimatedContent(
+                    targetState = variant,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                    label = "facePreview"
+                ) { shown ->
                 WatchFaceMockup(
-                    coverAsset = variant.coverAsset,
+                    coverAsset = shown.coverAsset,
+                    roundShell = face.roundShell,
                     contentDescription = stringResource(face.title),
                     modifier = Modifier.height(240.dp)
                 )
+                }
             }
             Surface(shape = RoundedCornerShape(30.dp), color = if (face.badge == R.string.badge_factory) BrandYellow else Color(0xFFF0EBD6)) {
                 Text(stringResource(face.badge), modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = Ink)
@@ -1139,31 +1261,30 @@ private fun FaceDetails(
                 }
             }
             Text(stringResource(R.string.install_ready), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, color = MutedInk)
-            if (ble.installing.value) {
-                LinearProgressIndicator(progress = ble.progress.intValue / 100f, modifier = Modifier.fillMaxWidth(), color = BrandYellow, trackColor = Color(0xFFECE4C7))
-                Text(stringResource(R.string.transfer_progress, ble.progress.intValue), style = MaterialTheme.typography.labelMedium, color = Ink)
-            }
             if (ble.error.value != null) NoticeCard(ble.error.value.orEmpty(), isError = true)
             if (message != null) NoticeCard(message, isError = true)
             if (ble.connected.value) {
                 Button(
                     onClick = onInstall,
                     enabled = !installingSelected && !ble.installing.value,
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                     shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink)
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
                 ) {
-                    Text(if (installingSelected) stringResource(R.string.reading_iwf) else stringResource(R.string.install_face), fontWeight = FontWeight.Bold)
+                    InstallButtonLabel(
+                        label = when { ble.installing.value -> stringResource(R.string.watch_uploading, ble.progress.intValue); installingSelected -> stringResource(R.string.reading_iwf); else -> stringResource(R.string.install_face) },
+                        progress = if (ble.installing.value) ble.progress.intValue else null
+                    )
                 }
             } else {
                 Button(
                     onClick = onOpenDevice,
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                     shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink)
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
                 ) { Text(stringResource(R.string.connect_to_install), fontWeight = FontWeight.Bold) }
             }
-            if (ble.installing.value) Text(ble.status.value, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MutedInk)
+
         }
     }
 }
@@ -1196,7 +1317,7 @@ private fun InstallAnyPage(
                 Button(
                     onClick = onChooseFile,
                     enabled = !readingFile && !ble.installing.value,
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                     shape = RoundedCornerShape(17.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = CardWhite, contentColor = Ink)
                 ) {
@@ -1240,32 +1361,19 @@ private fun InstallAnyPage(
                         Button(
                             onClick = onInstall,
                             enabled = !readingFile && !ble.installing.value,
-                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                             shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink)
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
                         ) {
-                            Text(
-                                if (ble.installing.value) stringResource(R.string.watch_uploading, ble.progress.intValue)
-                                else stringResource(R.string.install_face),
-                                fontWeight = FontWeight.Bold
-                            )
+                            InstallButtonLabel(label = if (ble.installing.value) stringResource(R.string.watch_uploading, ble.progress.intValue) else stringResource(R.string.install_face), progress = if (ble.installing.value) ble.progress.intValue else null)
                         }
                     } else {
                         Button(
                             onClick = onOpenDevice,
-                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                             shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink)
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
                         ) { Text(stringResource(R.string.connect_to_install), fontWeight = FontWeight.Bold) }
-                    }
-                    if (ble.installing.value) {
-                        LinearProgressIndicator(
-                            progress = ble.progress.intValue / 100f,
-                            modifier = Modifier.fillMaxWidth(),
-                            color = BrandYellow,
-                            trackColor = Color(0xFFECE4C7)
-                        )
-                        Text(ble.status.value, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MutedInk)
                     }
                 }
             }
@@ -1274,7 +1382,13 @@ private fun InstallAnyPage(
 }
 
 @Composable
-private fun DevicePage(ble: VeryFitBleClient, onConnect: () -> Unit, onSettings: () -> Unit) {
+private fun DevicePage(
+    ble: VeryFitBleClient,
+    onConnect: () -> Unit,
+    onOpenRealmeLinkSettings: () -> Unit,
+    onRetryConnection: () -> Unit,
+    onSettings: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
@@ -1295,6 +1409,16 @@ private fun DevicePage(ble: VeryFitBleClient, onConnect: () -> Unit, onSettings:
             }
         }
     }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3BF))
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(stringResource(R.string.connection_notice_title), fontWeight = FontWeight.Bold, color = Ink)
+            Text(stringResource(R.string.connection_notice_body), style = MaterialTheme.typography.bodySmall, color = Ink)
+        }
+    }
     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = CardWhite)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (ble.connected.value || ble.reconnecting.value) {
@@ -1312,7 +1436,7 @@ private fun DevicePage(ble: VeryFitBleClient, onConnect: () -> Unit, onSettings:
                     enabled = !ble.scanning.value && !ble.installing.value,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(17.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink)
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
                 ) { Text(if (ble.scanning.value) stringResource(R.string.scanning) else stringResource(R.string.connect_watch), fontWeight = FontWeight.Bold) }
             }
             if (ble.scanning.value) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = BrandYellow, trackColor = Color(0xFFECE4C7))
@@ -1328,6 +1452,33 @@ private fun DevicePage(ble: VeryFitBleClient, onConnect: () -> Unit, onSettings:
                 }
             }
             if (ble.error.value != null) NoticeCard(ble.error.value.orEmpty(), isError = true)
+            if (ble.externalAppMayHoldWatch.value && !ble.connected.value) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3BF))
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(stringResource(R.string.realme_link_help_title), fontWeight = FontWeight.Bold, color = Ink, textAlign = TextAlign.Center)
+                        Text(stringResource(R.string.realme_link_help_body), style = MaterialTheme.typography.bodySmall, color = Ink, textAlign = TextAlign.Center)
+                        Button(
+                            onClick = onOpenRealmeLinkSettings,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
+                        ) { Text(stringResource(R.string.realme_link_open_settings), fontWeight = FontWeight.Bold) }
+                        OutlinedButton(
+                            onClick = onRetryConnection,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp)
+                        ) { Text(stringResource(R.string.realme_link_retry), color = Ink, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
             Text(stringResource(R.string.bluetooth_help), style = MaterialTheme.typography.bodySmall, color = MutedInk)
             TextButton(onClick = onSettings, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                 Text(stringResource(R.string.permission_settings), color = Ink)
@@ -1337,7 +1488,31 @@ private fun DevicePage(ble: VeryFitBleClient, onConnect: () -> Unit, onSettings:
 }
 
 @Composable
+private fun RealmeLinkResumeCard(onOpenRealmeLink: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = CardWhite)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(stringResource(R.string.realme_link_resume_prompt), style = MaterialTheme.typography.bodySmall, color = Ink, textAlign = TextAlign.Center)
+            Button(
+                onClick = onOpenRealmeLink,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandYellow, contentColor = Ink, disabledContainerColor = BrandYellow, disabledContentColor = Ink)
+            ) { Text(stringResource(R.string.realme_link_open_button), fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+@Composable
 private fun ConnectionPill(ble: VeryFitBleClient, onClick: () -> Unit) {
+    val statusColor by animateColorAsState(if (ble.connected.value) Color(0xFF218447) else ErrorRed, tween(260), label = "connectionStatus")
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp), color = CardWhite, border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE6D78D))
@@ -1353,7 +1528,7 @@ private fun ConnectionPill(ble: VeryFitBleClient, onClick: () -> Unit) {
                 color = Ink
             )
             Spacer(Modifier.width(8.dp))
-            Box(Modifier.size(9.dp).clip(CircleShape).background(if (ble.connected.value) Color(0xFF238641) else Color(0xFFC62828)))
+            Box(Modifier.size(9.dp).clip(CircleShape).background(statusColor))
         }
     }
 }
@@ -1366,6 +1541,17 @@ private fun NoticeCard(text: String, isError: Boolean) {
         color = if (isError) Color(0xFFFFE7E2) else Color(0xFFE7F4E7)
     ) {
         Text(text, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = if (isError) ErrorRed else Color(0xFF205E2B))
+    }
+}
+
+@Composable
+private fun CompactBarItem(selected: Boolean, modifier: Modifier, icon: @Composable () -> Unit, label: String, onClick: () -> Unit) {
+    Column(modifier.padding(horizontal = 3.dp).clip(CircleShape)
+        .background(if (selected) BrandYellow else Color.Transparent).clickable(onClick = onClick)
+        .padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Box(Modifier.height(26.dp), contentAlignment = Alignment.Center) { icon() }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) Ink else MutedInk, maxLines = 2, textAlign = TextAlign.Center)
     }
 }
 

@@ -22,8 +22,8 @@ android {
         applicationId = "com.realme.faces.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.0.1"
+        versionCode = 32
+        versionName = "1.0.3"
     }
     signingConfigs {
         create("release") {

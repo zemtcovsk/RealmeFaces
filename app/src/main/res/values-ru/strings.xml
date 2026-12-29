@@ -1,4 +1,8 @@
 <resources>
+    <string name="catalog_favorites">Избранное</string>
+    <string name="catalog_sort_name">По названию</string>
+    <string name="catalog_sort_default">По умолчанию</string>
+    <string name="transfer_channel">Передача циферблата</string>
     <string name="app_name">Realme Faces</string>
     <string name="target_watch">Realme Watch 5</string>
     <string name="pick_face">Выбрать циферблат HWT</string>
@@ -13,10 +17,18 @@
     <string name="tab_device">Устройство</string>
     <string name="tab_porting">Портирование</string>
     <string name="tab_install">Установка</string>
-    <string name="bluetooth_help">Разрешите «Устройства поблизости» для Android 12 и новее. На Android 11 и старше нужны разрешение «Местоположение» и включённая геолокация. Перед подключением отключите часы от Realme Link или Gadgetbridge.</string>
+    <string name="bluetooth_help">Разрешите «Устройства поблизости» для Android 12 и новее. На Android 11 и старше нужны разрешение «Местоположение» и включённая геолокация. Сопряжение Bluetooth в настройках Android не удаляйте.</string>
     <string name="open_app_settings">Открыть разрешения приложения</string>
     <string name="location_disabled">Включите геолокацию телефона для поиска Bluetooth-устройств.</string>
-    <string name="error_gatt_status">Телефон не завершил подключение к часам (GATT %1$d). Отключите часы от другого приложения и попробуйте ещё раз.</string>
+    <string name="error_gatt_status">Не удалось подключиться к часам (GATT %1$d). Возможно, часы заняты другим приложением, например Realme Link.</string>
+    <string name="realme_link_help_title">Возможно, часы заняты приложением Realme Link</string>
+    <string name="realme_link_help_body">Чтобы подключить часы к Realme Faces, удалите их из списка устройств официального Realme Link. Если Link продолжает держать BLE-соединение, остановите приложение. Для возобновления синхронизации снова откройте Realme Link.</string>
+    <string name="realme_link_open_settings">Открыть настройки Realme Link</string>
+    <string name="realme_link_retry">Повторить подключение</string>
+    <string name="realme_link_resume_prompt">Циферблат установлен. Вернитесь в Realme Link, чтобы возобновить синхронизацию.</string>
+    <string name="realme_link_open_button">Открыть Realme Link</string>
+    <string name="realme_link_settings_failed">Не удалось открыть настройки Realme Link.</string>
+    <string name="realme_link_open_failed">Не удалось открыть Realme Link.</string>
     <string name="choose_face_for_install">Выберите готовый циферблат IWF или сначала портируйте файл HWT.</string>
     <string name="pick_existing_iwf">Выбрать готовый .iwf или .iwf.lz</string>
     <string name="pick_another_iwf">Выбрать другой файл</string>
@@ -62,8 +74,10 @@
     <string name="error_write_callback_failed">Часы отклонили BLE-команду %1$d (%2$d байт), GATT статус %3$d.</string>
     <string name="error_write_api_failed">Android не принял BLE-команду %1$d (%2$d байт), код Bluetooth API %3$d.</string>
     <string name="error_write_local_failed">Android не поставил BLE-команду %1$d (%2$d байт) в очередь. Канал связи занят или уже отключён.</string>
-    <string name="error_auth_challenge">Часы прислали некорректный запрос привязки.</string>
-    <string name="error_auth_rejected">Часы отклонили привязку. Отключите их от другого приложения на телефоне и повторите попытку.</string>
+    <string name="error_auth_challenge">Часы прислали запрос привязки в неподдерживаемом формате.</string>
+    <string name="error_s5_pairing_format">Realme Watch S5 отвечает в другом формате привязки. Совместимость с Realme Faces пока не подтверждена.</string>
+    <string name="error_auth_rejected">Часы отклонили привязку. Возможно, соединение использует другое приложение; временно остановите Realme Link и подключитесь снова.</string>
+    <string name="error_bind_timeout">Часы не ответили на запрос привязки. Возможно, Realme Link по-прежнему владеет соединением с часами.</string>
     <string name="error_watch_not_ready">Перед установкой подключите часы и дождитесь завершения настройки.</string>
     <string name="error_connect_first">Перед установкой подключите часы.</string>
     <string name="error_install_in_progress">Передача циферблата уже выполняется.</string>
@@ -116,7 +130,7 @@
     <string name="error_bad_hwt">В файле не найден читаемый циферблат Huawei .hwt.</string>
     <string name="saved">Сохранено в «Загрузки»</string>
     <string name="language">Язык интерфейса следует языку Android (русский / английский).</string>
-    <string name="store_brand">Циферблаты для Realme Watch 5</string>
+    <string name="store_brand">Циферблаты для Realme Watch 5/S5</string>
     <string name="store_subtitle">Выберите и установите циферблат</string>
     <string name="store_format_badge">Realme Watch 5</string>
     <string name="store_tab">Каталог</string>
@@ -134,6 +148,8 @@
     <string name="device_heading">Подключите часы</string>
     <string name="device_connected_heading">Часы подключены</string>
     <string name="device_description">Найдите Realme Watch 5 и подключитесь к нему по Bluetooth LE.</string>
+    <string name="connection_notice_title">Важно перед подключением 5/S5</string>
+    <string name="connection_notice_body">Перед подключением отвяжите часы в официальном приложении Realme Link. Если оно продолжает удерживать Bluetooth-соединение, остановите его. Для работы с часами используйте Gadgetbridge или Realme Connect. Подключение S5 пока нестабильно и находится на стадии тестирования. Не удаляйте Bluetooth-сопряжение в настройках Android.</string>
     <string name="connected_badge">Устройство подключено</string>
     <string name="disconnected_badge">Устройство не подключено</string>
     <string name="install_ready">Файл проверен и готов к передаче.</string>
@@ -212,7 +228,7 @@
     <string name="diagnostics_share_failed">Не удалось подготовить файл журнала к отправке.</string>
     <string name="settings_close">Закрыть</string>
     <string name="app_version_label">Версия приложения</string>
-    <string name="app_version">1.0.1</string>
+    <string name="app_version">1.0.3</string>
     <string name="app_developer_label">Разработчик</string>
     <string name="app_developer">Александр Земцовский</string>
     <string name="license_agreement_text">Realme Faces — бесплатное программное обеспечение с открытым исходным кодом по лицензии MIT. Приложение разрешается использовать, копировать, изменять и распространять при сохранении уведомления об авторских правах и текста лицензии. Программа предоставляется «как есть», без гарантий. Полный текст лицензии MIT находится в файле LICENSE в исходном проекте.</string>
@@ -221,6 +237,17 @@
     <string name="watch_bt_version">Подключение BT</string>
     <string name="watch_bt_protocol">Bluetooth LE / GTX10</string>
     <string name="watch_number">Номер устройства</string>
+    <string name="face_a36atime">Классическое золото</string>
+    <string name="face_a36rak">Золотая шкала</string>
+    <string name="face_a36steelw">Шлифованная сталь</string>
+    <string name="face_a36_description">Аналоговый циферблат</string>
+    <string name="select_watch_model">Выберите часы</string>
+    <string name="face_white_hand">Белая стрелка</string>
+    <string name="face_red_neon">Красный неон</string>
+    <string name="face_minimal">Минимал</string>
+    <string name="face_white_hand_desc">Стрелочный циферблат с белыми стрелками и красной секундной стрелкой.</string>
+    <string name="face_red_neon_desc">Красные цифры в стиле индикаторных ламп в две строки.</string>
+    <string name="face_minimal_desc">Минималистичное время, дата и дни недели.</string>
 </resources>
 
 

@@ -36,6 +36,8 @@ internal data class HwtWidgetPlacement(
 /** A fixed HWT image (caption, symbol, or decoration) that sits above the base artwork. */
 internal data class HwtImagePlacement(val assetId: Int, val x: Int, val y: Int)
 
+internal data class HwtHand(val assetId: Int, val x: Int, val y: Int, val width: Int, val height: Int, val pivotX: Int, val pivotY: Int, val kind: Int)
+
 internal data class HwtInfo(
     val displayName: String,
     val faceName: String,
@@ -49,7 +51,9 @@ internal data class HwtInfo(
     val spriteGroups: List<HwtSpriteGroup>,
     val widgetPlacements: List<HwtWidgetPlacement>,
     val staticImagePlacements: List<HwtImagePlacement>,
-    val warnings: List<String>
+    val warnings: List<String>,
+    val hands: List<HwtHand> = emptyList(),
+    val analogDate: HwtWidgetPlacement? = null
 )
 
 internal object HwtReader {
@@ -100,6 +104,7 @@ internal object HwtReader {
             ?: icon?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
             ?: artwork
         val layout = parseLayout(payload, parsed.assets.size)
+        val hands = parseHands(payload, parsed.assets.size)
         AppDiagnostics.info(context, "RealmeHwtLayout", "canvas=${artwork.width}x${artwork.height}; widgets=${layout.widgets}; groups=" +
             layout.spriteGroups.joinToString(" | ") { "s${it.section}@${it.x},${it.y}/${it.alignment}:${it.assetIds.size}" })
         val xmlTitle = titleFromXml?.let(::extractTitle)
@@ -109,8 +114,8 @@ internal object HwtReader {
             if (parsed.assets.none { it.bitmap.width >= 320 && it.bitmap.height >= 320 }) {
                 add("The HWT has no full-size artwork layer; the preview is being used as a fallback.")
             }
-            if (layout.spriteGroups.isEmpty()) add("The HWT text and digit layout could not be decoded.")
-            if (layout.widgets.none { it.kind == 10 } || layout.widgets.none { it.kind == 12 }) {
+            if (layout.spriteGroups.isEmpty() && hands.isEmpty()) add("The HWT text and digit layout could not be decoded.")
+            if (hands.isEmpty() && (layout.widgets.none { it.kind == 10 } || layout.widgets.none { it.kind == 12 })) {
                 add("Some HWT health-item positions are missing; default positions will be used for them.")
             }
         }
@@ -126,7 +131,9 @@ internal object HwtReader {
             spriteGroups = layout.spriteGroups,
             widgetPlacements = layout.widgets,
             staticImagePlacements = layout.staticImagePlacements,
-            warnings = warnings
+            warnings = warnings,
+            hands = hands,
+            analogDate = parseAnalogDate(payload)
         )
     }
 
@@ -267,6 +274,44 @@ internal object HwtReader {
         val widgets: List<HwtWidgetPlacement>,
         val staticImagePlacements: List<HwtImagePlacement>
     )
+
+    /** The analog date window is stored as a separate rectangle in some HWT faces. */
+    private fun parseAnalogDate(raw: ByteArray): HwtWidgetPlacement? {
+        if (raw.size < HEADER_SIZE) return null
+        val length = u16(raw, 2)
+        if (HEADER_SIZE + length > raw.size) return null
+        val root = parseProto(raw.copyOfRange(HEADER_SIZE, HEADER_SIZE + length)) ?: return null
+        for (section in root.filter { it.number == 1 && it.bytes != null }) {
+            val fields = parseProto(section.bytes!!) ?: continue
+            for (rect in fields.filter { it.number == 5 && it.bytes != null }) {
+                val values = (parseProto(rect.bytes!!) ?: continue).associate { it.number to it.integer?.toInt() }
+                if (values[8] != 17) continue
+                return HwtWidgetPlacement(17, values[1] ?: continue, values[2] ?: continue,
+                    values[3] ?: continue, values[4] ?: continue)
+            }
+        }
+        return null
+    }
+
+    /** Hand layers carry their own local pivot and rotation kind in the HWT layout. */
+    private fun parseHands(raw: ByteArray, imageCount: Int): List<HwtHand> {
+        if (raw.size < HEADER_SIZE) return emptyList()
+        val length = u16(raw, 2)
+        if (HEADER_SIZE + length > raw.size) return emptyList()
+        val root = parseProto(raw.copyOfRange(HEADER_SIZE, HEADER_SIZE + length)) ?: return emptyList()
+        return root.filter { it.number == 1 && it.bytes != null }.mapNotNull { section ->
+            val fields = parseProto(section.bytes!!) ?: return@mapNotNull null
+            val layer = fields.firstOrNull { it.number == 3 && it.bytes != null }?.bytes ?: return@mapNotNull null
+            val values = parseProto(layer) ?: return@mapNotNull null
+            fun number(n: Int) = values.firstOrNull { it.number == n }?.integer?.toInt()
+            val id = values.firstOrNull { it.number == 1 }?.bytes?.toString(Charsets.US_ASCII)?.toIntOrNull() ?: return@mapNotNull null
+            val kind = number(10) ?: return@mapNotNull null
+            if (id !in 1..imageCount || kind !in 150..154) return@mapNotNull null
+            HwtHand(id, number(2) ?: 0, number(3) ?: 0, number(4) ?: return@mapNotNull null,
+                number(5) ?: return@mapNotNull null, number(6) ?: return@mapNotNull null,
+                number(7) ?: return@mapNotNull null, kind)
+        }.distinctBy { it.kind }
+    }
 
     private fun parseLayout(raw: ByteArray, imageCount: Int): ParsedLayout {
         if (raw.size < HEADER_SIZE) return ParsedLayout(emptyList(), emptyList(), emptyList())
